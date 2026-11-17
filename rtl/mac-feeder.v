@@ -134,9 +134,9 @@ module matrix_feeder(
             feeding <= 1'b1;
         end
         else if (step_enable && feeding) begin
-            if (cycle_count == 2'd2) begin
-                cycle_count <= 2'd3;
-                feeding <= 1'b0;
+            if (cycle_count == 2'd2) begin // If one before feeding
+                cycle_count <= 2'd3; // End of feeding
+                feeding <= 1'b0; // Turn off input
             end
             else begin
                 cycle_count <= cycle_count + 1'b1;
@@ -151,9 +151,9 @@ module matrix_feeder(
         b_left = 4'd0;
         b_right = 4'd0;
 
-        if (feeding) begin
+        if (feeding) begin // inputs based on feed timing to 2x2 sys-array
             case (cycle_count)
-                2'd0: begin
+                2'd0: begin 
                     a_top = 4'd1;
                     a_bottom = 4'd0;
                     b_left = 4'd5;
