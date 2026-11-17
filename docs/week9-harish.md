@@ -6,9 +6,15 @@
 For the initial 2×2 systolic array, we selected two matrices with known multiplication results.
 
 $$
-A=\begin{bmatrix}1&2\\3&4\end{bmatrix},
+A = \begin{pmatrix}
+1 & 2 \\
+3 & 4
+\end{pmatrix}
 \qquad
-B=\begin{bmatrix}5&6\\7&8\end{bmatrix}
+B = \begin{pmatrix}
+5 & 6 \\
+7 & 8
+\end{pmatrix}
 $$
 
 Expected result:
