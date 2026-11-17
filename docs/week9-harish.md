@@ -20,7 +20,10 @@ $$
 Expected result:
 
 $$
-C=AB=\begin{bmatrix}19&22\\43&50\end{bmatrix}
+C = AB = \begin{pmatrix}
+19 & 22 \\
+43 & 50
+\end{pmatrix}
 $$
 
 These values allow us to verify each MAC's accumulated result independently.
