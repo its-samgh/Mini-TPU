@@ -10,6 +10,8 @@ Mini-TPU is an ECE241 project to build a Verilog matrix multiplier on the DE1-So
 
 Demo a 2×2 matrix multiplication on the FPGA and verify the result and timing in ModelSim.
 
+[2×2 systolic array simulation and feeder timing](docs/systolic-array-2x2.md)
+
 | Owner | Work |
 | --- | --- |
 | Sam | Build and simulate the 2×2 systolic array. |
