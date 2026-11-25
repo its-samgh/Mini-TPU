@@ -1,42 +1,42 @@
-module tpu_m2(CLOCK_50, LEDR, KEY, HEX1, HEX0);
-	input CLOCK_50;
-    input [1:0] KEY;
+module tpu_m2 #(
+    parameter CLOCK_DIVIDER = 50_000_000
+) (
+    input wire CLOCK_50,
+    output wire [9:0] LEDR,
+    input wire [1:0] KEY,
+    output wire [6:0] HEX1, HEX0
+);
+    tpu_m2_core #(.CLOCK_DIVIDER(CLOCK_DIVIDER)) core (
+        .CLOCK_50(CLOCK_50), .KEY(KEY), .LEDR(LEDR), .HEX0(HEX0), .HEX1(HEX1),
+        .steps(), .sums()
+    );
+endmodule
 
-    output [6:0] HEX0, HEX1;
-    output [9:0] LEDR;
-
-    // change this value to adjust the computation speed
-    parameter CLOCK_DIVIDER = 50_000_000;
-
-    wire reset;
-    wire start;
-    wire array_reset;
-    wire step_enable;
-    wire compute_enable;
-
-    wire [3:0] a_top, a_m1, a_m2,a_bottom;
-    wire [3:0] b_left, b_m1, b_m2, b_right;
-
-    wire [9:0] c00, c01, c02, c03;
-	 wire [9:0] c10, c11, c12, c13;
-	 wire [9:0] c20, c21, c22, c23;
-	 wire [9:0] c30, c31, c32, c33;
+// The Milestone 2 computation also supplies its results and step count to VGA.
+module tpu_m2_core #(
+    parameter CLOCK_DIVIDER = 50_000_000
+) (
+    input wire CLOCK_50,
+    input wire [1:0] KEY,
+    output wire [9:0] LEDR,
+    output wire [6:0] HEX1, HEX0,
+    output reg [3:0] steps,
+    output wire [159:0] sums
+);
+    wire [15:0] a_left, b_top;
     wire overflow;
 
     reg start_prev;
     reg running;
-    reg [3:0] steps;
     reg [25:0] divider_count;
 
-    // the board keys are active low
-    assign reset = ~KEY[0];
-    assign start = ~KEY[1] & start_prev;
+    wire reset = ~KEY[0];
+    wire start = ~KEY[1] & start_prev;
+    wire array_reset = reset | start;
 
-    assign array_reset = reset | start;
-
-    // one pulse every second while running
-    assign step_enable = (divider_count == CLOCK_DIVIDER - 1);
-    assign compute_enable = running && step_enable;
+    // One pulse every second while running.
+    wire step_enable = (divider_count == CLOCK_DIVIDER - 1);
+    wire compute_enable = running && step_enable;
 
     // detect when the start button is pressed
     always @(posedge CLOCK_50) begin
@@ -78,29 +78,17 @@ module tpu_m2(CLOCK_50, LEDR, KEY, HEX1, HEX0);
         end
     end
 
-    // supply matrix values to the array
-    matrix_4x4_feeder feeder(
-        CLOCK_50, reset, start, compute_enable,
-        a_top, a_m1, a_m2, a_bottom,
-		  b_left, b_m1, b_m2, b_right);
-
-    // sam's 4x4 systolic array
-	 systolic_array_4x4 array_inst(
-	 	 .clk(CLOCK_50),
-		 .reset(array_reset),
-		 .enable(compute_enable),
-		 .a_left({a_bottom, a_m2, a_m1, a_top}),
-		 .b_top({b_right, b_m2, b_m1, b_left}),
-		 .c({c33, c32, c31, c30,
-			  c23, c22, c21, c20,
-			  c13, c12, c11, c10,
-			  c03, c02, c01, c00})
-	 );
-
-    // display the number of computation cycles
-    hex_readout display(
-        CLOCK_50, array_reset, compute_enable,
-        HEX0, HEX1, overflow
+    matrix_4x4_feeder feeder (
+        .clock(CLOCK_50), .reset(reset), .start(start), .step_enable(compute_enable),
+        .a_top(a_left[3:0]), .a_m1(a_left[7:4]), .a_m2(a_left[11:8]), .a_bottom(a_left[15:12]),
+        .b_left(b_top[3:0]), .b_m1(b_top[7:4]), .b_m2(b_top[11:8]), .b_right(b_top[15:12])
+    );
+    systolic_array_4x4 array_inst (
+        .clk(CLOCK_50), .reset(array_reset), .enable(compute_enable),
+        .a_left(a_left), .b_top(b_top), .c(sums)
+    );
+    hex_readout display (
+        CLOCK_50, array_reset, compute_enable, HEX0, HEX1, overflow
     );
 
     // led0 indicates completion, led9 indicates counter overflow
