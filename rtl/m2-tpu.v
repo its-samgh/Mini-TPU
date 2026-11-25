@@ -104,7 +104,7 @@ module tpu_m2(CLOCK_50, LEDR, KEY, HEX1, HEX0);
     );
 
     // led0 indicates completion, led9 indicates counter overflow
-    assign LEDR = {overflow, 8'b0, (steps == 4'd10)};
+    assign LEDR = {overflow, 7'b0, (steps >= 4'd7), (steps == 4'd10)};
 endmodule
 
 
