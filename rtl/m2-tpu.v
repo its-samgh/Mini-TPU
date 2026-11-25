@@ -1,4 +1,4 @@
-module sysarr_4x4_feeder(CLOCK_50, LEDR, KEY, HEX1, HEX0);
+module tpu_m2(CLOCK_50, LEDR, KEY, HEX1, HEX0);
 	input CLOCK_50;
     input [1:0] KEY;
 
