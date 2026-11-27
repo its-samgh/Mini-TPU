@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 
-// The TPU and the sequential multiplier share inputs and a step pulse.
+// Both multipliers use the matrices entered on the PS/2 keyboard.
 // The display turns both result matrices into pixels for the course adapter.
 module tpu_vga #(
     // At 50 MHz, the slow speed is one step per second and KEY2 debounce is 10 ms.
@@ -8,6 +8,7 @@ module tpu_vga #(
     parameter KEY2_DEBOUNCE_CYCLES = 500_000
 ) (
     input wire CLOCK_50,
+    input wire PS2_CLK, PS2_DAT,
     // The buttons read 0 when pressed. KEY2 steps once in manual mode.
     input wire [2:0] KEY,
     input wire [1:0] SW,
@@ -26,6 +27,10 @@ module tpu_vga #(
 
     wire start, step_enable, sequential_running;
     wire [63:0] matrix_a, matrix_b;
+    wire [5:0] input_cell_index;
+    wire [3:0] keyboard_value;
+    wire matrices_ready, input_valid, input_error;
+    wire [9:0] tpu_leds;
     // Each sums bus carries sixteen values.
     wire [3:0] steps;
     wire [159:0] sums;
@@ -69,12 +74,20 @@ module tpu_vga #(
         end
     end
 
+    matrix_keyboard_input keyboard (
+        .clock(CLOCK_50), .reset(reset), .PS2_CLK(PS2_CLK), .PS2_DAT(PS2_DAT),
+        .matrix_a(matrix_a), .matrix_b(matrix_b), .cell_index(input_cell_index),
+        .matrices_ready(matrices_ready), .value(keyboard_value),
+        .input_valid(input_valid), .input_error(input_error)
+    );
+
     // Keep stepping at the selected rate until the sequential multiplier finishes.
     tpu_m2_core #(.CLOCK_DIVIDER(CLOCK_DIVIDER)) compute (
-        .CLOCK_50(CLOCK_50), .KEY(KEY[1:0]), .LEDR(LEDR), .HEX0(HEX0), .HEX1(HEX1),
+        .CLOCK_50(CLOCK_50), .KEY(KEY[1:0]), .LEDR(tpu_leds), .HEX0(HEX0), .HEX1(HEX1),
+        .matrix_a(matrix_a), .matrix_b(matrix_b), .inputs_ready(matrices_ready),
         .speed_mode(speed_mode), .manual_step(manual_step),
         .continue_stepping(sequential_running), .start(start), .step_enable(step_enable),
-        .steps(steps), .sums(sums), .matrix_a(matrix_a), .matrix_b(matrix_b)
+        .steps(steps), .sums(sums)
     );
 
     sequential_matrix_4x4 sequential_compute (
@@ -87,9 +100,16 @@ module tpu_vga #(
     seg7 sequential_ones_display (sequential_ones, HEX2);
     seg7 sequential_tens_display (sequential_tens, HEX3);
 
+    // LEDR2 shows both matrices are ready. LEDR6 tracks the whole comparison.
+    assign LEDR = {tpu_leds[9], input_error && !matrices_ready,
+                   input_valid && !matrices_ready, sequential_running,
+                   3'b000, matrices_ready, tpu_leds[1:0]};
+
     // The renderer walks the picture at the full board clock speed.
     matrix_vga_display draw (
         .clock(CLOCK_50), .reset(reset), .matrix_a(matrix_a), .matrix_b(matrix_b),
+        .input_cell_index(input_cell_index), .keyboard_value(keyboard_value),
+        .input_valid(input_valid), .input_error(input_error),
         .steps(steps), .sums(sums), .sequential_steps(sequential_steps),
         .sequential_sums(sequential_sums),
         .x(x), .y(y), .color(color)
@@ -150,6 +170,9 @@ endmodule
 module matrix_vga_display (
     input wire clock, reset,
     input wire [63:0] matrix_a, matrix_b,
+    input wire [5:0] input_cell_index,
+    input wire [3:0] keyboard_value,
+    input wire input_valid, input_error,
     input wire [3:0] steps,
     input wire [159:0] sums,
     input wire [6:0] sequential_steps,
@@ -159,8 +182,8 @@ module matrix_vga_display (
     output reg [2:0] color
 );
     localparam [2:0] BLACK = 3'b000, BLUE = 3'b001, GREEN = 3'b010,
-                     CYAN = 3'b011, MAGENTA = 3'b101, YELLOW = 3'b110,
-                     WHITE = 3'b111;
+                     CYAN = 3'b011, RED = 3'b100, MAGENTA = 3'b101,
+                     YELLOW = 3'b110, WHITE = 3'b111;
     // Character codes 0 through 9 are the decimal digits.
     localparam [4:0] LETTER_A = 10, LETTER_B = 11, LETTER_C = 12,
                      DASH = 13, ARROW_RIGHT = 14, ARROW_DOWN = 15,
@@ -198,6 +221,9 @@ module matrix_vga_display (
     wire [4:0] input_x = in_a ? x - 8'd8 : x - 8'd48;
     wire [4:0] input_y = y - TOP_GRID;
     wire [3:0] input_index = {input_y[4:3], input_x[4:3]};
+    wire [5:0] input_cell = {1'b0, in_b, input_index};
+    wire selected = input_cell == input_cell_index;
+    wire show_input = (input_cell < input_cell_index) || (selected && input_valid);
     wire [63:0] input_matrix = in_a ? matrix_a : matrix_b;
     wire [3:0] input_value = input_matrix[4*input_index +: 4];
 
@@ -263,11 +289,15 @@ module matrix_vga_display (
         if (in_top_grid && (in_a || in_b)) begin
             if (input_x[2:0] == 0 || input_y[2:0] == 0) begin
                 color = BLUE;
-            end else if (input_x[2:0] >= 2 && input_x[2:0] <= 4 && input_y[2:0] >= 2) begin
-                character = {1'b0, input_value};
-                ink = in_a ? CYAN : MAGENTA;
-                glyph_x = input_x[2:0] - 3'd2;
-                glyph_y = input_y[2:0] - 3'd2;
+            end else begin
+                if (selected)
+                    color = input_error ? RED : GREEN;
+                if (show_input && input_x[2:0] >= 2 && input_x[2:0] <= 4 && input_y[2:0] >= 2) begin
+                    character = selected ? {1'b0, keyboard_value} : {1'b0, input_value};
+                    ink = selected ? WHITE : (in_a ? CYAN : MAGENTA);
+                    glyph_x = input_x[2:0] - 3'd2;
+                    glyph_y = input_y[2:0] - 3'd2;
+                end
             end
         end else if ((in_top_grid || in_sequential_grid) && x >= 88 && x <= 152) begin
             if (c_x[3:0] == 0 || c_y[2:0] == 0) begin

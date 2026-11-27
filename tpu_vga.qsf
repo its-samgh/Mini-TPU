@@ -8,6 +8,7 @@ set_global_assignment -name MIF_FILE vga/black.mif
 set_global_assignment -name VERILOG_FILE rtl/mac.v
 set_global_assignment -name VERILOG_FILE rtl/systolic_array_4x4.v
 set_global_assignment -name VERILOG_FILE rtl/m2-tpu.v
+set_global_assignment -name VERILOG_FILE rtl/keyboard_decoder.v
 set_global_assignment -name VERILOG_FILE rtl/tpu_vga.v
 set_global_assignment -name VERILOG_FILE vga/adapter/vga_adapter.v
 set_global_assignment -name VERILOG_FILE vga/adapter/vga_address_translator.v
@@ -82,6 +83,10 @@ set_location_assignment PIN_AB12 -to SW[0]
 set_location_assignment PIN_AC12 -to SW[1]
 set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to SW[0]
 set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to SW[1]
+set_location_assignment PIN_AD7 -to PS2_CLK
+set_location_assignment PIN_AE7 -to PS2_DAT
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to PS2_CLK
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to PS2_DAT
 set_location_assignment PIN_V16 -to LEDR[0]
 set_location_assignment PIN_W16 -to LEDR[1]
 set_location_assignment PIN_V17 -to LEDR[2]

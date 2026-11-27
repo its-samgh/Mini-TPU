@@ -6,11 +6,16 @@ module tpu_m2 #(
     input wire [1:0] KEY,
     output wire [6:0] HEX1, HEX0
 );
+    // The standalone Milestone 2 top uses its original matrix pair.
+    localparam [63:0] MATRIX_A = 64'h4444_3333_2222_1111;
+    localparam [63:0] MATRIX_B = 64'h8888_7777_6666_5555;
+
     tpu_m2_core #(.CLOCK_DIVIDER(CLOCK_DIVIDER)) core (
         .CLOCK_50(CLOCK_50), .KEY(KEY), .LEDR(LEDR), .HEX0(HEX0), .HEX1(HEX1),
+        .matrix_a(MATRIX_A), .matrix_b(MATRIX_B), .inputs_ready(1'b1),
         .speed_mode(2'b01), .manual_step(1'b0),
         .continue_stepping(1'b0), .start(), .step_enable(),
-        .steps(), .sums(), .matrix_a(), .matrix_b()
+        .steps(), .sums()
     );
 endmodule
 
@@ -20,6 +25,8 @@ module tpu_m2_core #(
 ) (
     input wire CLOCK_50,
     input wire [1:0] KEY,
+    input wire [63:0] matrix_a, matrix_b,
+    input wire inputs_ready,
     input wire [1:0] speed_mode,
     input wire manual_step,
     input wire continue_stepping,
@@ -27,8 +34,7 @@ module tpu_m2_core #(
     output wire [6:0] HEX1, HEX0,
     output wire start, step_enable,
     output reg [3:0] steps,
-    output wire [159:0] sums,
-    output wire [63:0] matrix_a, matrix_b
+    output wire [159:0] sums
 );
     wire [15:0] a_left, b_top;
     wire overflow;
@@ -37,7 +43,7 @@ module tpu_m2_core #(
     reg running;
 
     wire reset = ~KEY[0];
-    assign start = ~KEY[1] & start_prev;
+    assign start = ~KEY[1] & start_prev & inputs_ready;
     wire array_reset = reset | start;
 
     localparam DIVIDER_BITS = (CLOCK_DIVIDER > 1) ? $clog2(CLOCK_DIVIDER) : 1;
@@ -113,14 +119,10 @@ endmodule
 
 module matrix_4x4_feeder (
     input wire clock, reset, start, step_enable,
+    input wire [63:0] matrix_a, matrix_b,
     output wire [3:0] a_top, a_m1, a_m2, a_bottom,
-    output wire [3:0] b_left, b_m1, b_m2, b_right,
-    output wire [63:0] matrix_a, matrix_b
+    output wire [3:0] b_left, b_m1, b_m2, b_right
 );
-    // Four bits per entry in row-major order, starting at the low nibble.
-    assign matrix_a = 64'h4444_3333_2222_1111;
-    assign matrix_b = 64'h8888_7777_6666_5555;
-
     reg [2:0] cycle_count;
     reg feeding;
 
