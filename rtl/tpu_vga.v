@@ -9,7 +9,7 @@ module tpu_vga #(
     input wire CLOCK_50,
     // The buttons read 0 when pressed. KEY0 resets and KEY1 starts a run.
     input wire [1:0] KEY,
-    output wire [6:0] HEX0, HEX1,
+    output wire [6:0] HEX0, HEX1, HEX2, HEX3,
     output wire [9:0] LEDR,
     // The course adapter drives these pins on the VGA connector.
     output wire [7:0] VGA_R, VGA_G, VGA_B,
@@ -17,11 +17,13 @@ module tpu_vga #(
 );
     wire start, step_enable, sequential_running;
     wire [63:0] matrix_a, matrix_b;
-    // The TPU step count matches HEX. Each sums bus carries sixteen values.
+    // Each sums bus carries sixteen values.
     wire [3:0] steps;
     wire [159:0] sums;
     wire [6:0] sequential_steps;
     wire [159:0] sequential_sums;
+    wire [3:0] sequential_ones = sequential_steps % 7'd10;
+    wire [3:0] sequential_tens = sequential_steps / 7'd10;
     // The renderer describes one pixel with its screen column, row, and color.
     // color has one bit each for red, green, and blue, in that order.
     wire [7:0] x;
@@ -40,6 +42,10 @@ module tpu_vga #(
         .matrix_a(matrix_a), .matrix_b(matrix_b),
         .running(sequential_running), .steps(sequential_steps), .sums(sequential_sums)
     );
+
+    // The TPU drives HEX1:HEX0. The sequential count uses the next pair.
+    seg7 sequential_ones_display (sequential_ones, HEX2);
+    seg7 sequential_tens_display (sequential_tens, HEX3);
 
     // The renderer walks the picture at the full board clock speed.
     // Its reset is active high, so invert KEY0 to reset it when pressed.
@@ -119,9 +125,9 @@ module matrix_vga_display (
     // Character codes 0 through 9 are the decimal digits.
     localparam [4:0] LETTER_A = 10, LETTER_B = 11, LETTER_C = 12,
                      DASH = 13, ARROW_RIGHT = 14, ARROW_DOWN = 15,
-                     TIMES = 16, BLANK = 17, SLASH = 18,
-                     LETTER_T = 19, LETTER_P = 20, LETTER_U = 21,
-                     LETTER_S = 22, LETTER_E = 23, LETTER_Q = 24;
+                     TIMES = 16, BLANK = 17,
+                     LETTER_T = 18, LETTER_P = 19, LETTER_U = 20,
+                     LETTER_S = 21, LETTER_E = 22, LETTER_Q = 23;
     localparam [6:0] TOP_GRID = 40, SEQUENTIAL_GRID = 84, GRID_HEIGHT = 32;
     localparam [6:0] TOP_LABEL = 30, SEQUENTIAL_LABEL = 76;
 
@@ -170,11 +176,10 @@ module matrix_vga_display (
     wire result_started = result_steps > wait_steps;
     wire result_finished = result_steps >= wait_steps + 7'd4;
     wire [2:0] result_ink = !result_started ? WHITE : (result_finished ? GREEN : YELLOW);
-    wire method_finished = result_steps == (sequential_row ? 7'd64 : 7'd10);
 
-    // Share decimal conversion between the step counters and result cells.
+    // Use the same decimal digit logic for both result grids.
     wire [159:0] result_sums = sequential_row ? sequential_sums : sums;
-    wire [9:0] value = in_label ? {3'b000, result_steps} : result_sums[10*cell_index +: 10];
+    wire [9:0] value = result_sums[10*cell_index +: 10];
     wire [3:0] hundreds = value / 10'd100;
     wire [3:0] tens = (value / 10'd10) % 10'd10;
     wire [3:0] ones = value % 10'd10;
@@ -197,8 +202,6 @@ module matrix_vga_display (
         if (in_label) begin
             glyph_x = x[1:0];
             glyph_y = y - label_top;
-            if (x >= 132 && x < 152 && method_finished)
-                ink = GREEN;
             case (x[7:2])
                 6'd6:  if (!sequential_row) begin character = LETTER_A;    ink = CYAN;    end
                 6'd7:  if (!sequential_row) begin character = ARROW_RIGHT; ink = CYAN;    end
@@ -208,11 +211,6 @@ module matrix_vga_display (
                 6'd24: character = sequential_row ? LETTER_S : LETTER_T;
                 6'd25: character = sequential_row ? LETTER_E : LETTER_P;
                 6'd26: character = sequential_row ? LETTER_Q : LETTER_U;
-                6'd33: character = {1'b0, tens};
-                6'd34: character = {1'b0, ones};
-                6'd35: character = SLASH;
-                6'd36: character = sequential_row ? 5'd6 : 5'd1;
-                6'd37: character = sequential_row ? 5'd4 : 5'd0;
                 default: character = BLANK;
             endcase
         end
@@ -290,7 +288,6 @@ module matrix_vga_display (
                 ARROW_RIGHT: font = 15'b100_010_111_010_100;
                 ARROW_DOWN: font = 15'b010_010_010_111_010;
                 TIMES: font = 15'b000_101_010_101_000;
-                SLASH: font = 15'b001_001_010_100_100;
                 LETTER_T: font = 15'b111_010_010_010_010;
                 LETTER_P: font = 15'b110_101_110_100_100;
                 LETTER_U: font = 15'b101_101_101_101_111;
