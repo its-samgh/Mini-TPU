@@ -8,20 +8,24 @@ module tpu_m2 #(
 );
     tpu_m2_core #(.CLOCK_DIVIDER(CLOCK_DIVIDER)) core (
         .CLOCK_50(CLOCK_50), .KEY(KEY), .LEDR(LEDR), .HEX0(HEX0), .HEX1(HEX1),
-        .steps(), .sums()
+        .continue_stepping(1'b0), .start(), .step_enable(),
+        .steps(), .sums(), .matrix_a(), .matrix_b()
     );
 endmodule
 
-// The Milestone 2 computation also supplies its results and step count to VGA.
+// The Milestone 2 computation shares its inputs, results and timing with VGA.
 module tpu_m2_core #(
     parameter CLOCK_DIVIDER = 50_000_000
 ) (
     input wire CLOCK_50,
     input wire [1:0] KEY,
+    input wire continue_stepping,
     output wire [9:0] LEDR,
     output wire [6:0] HEX1, HEX0,
+    output wire start, step_enable,
     output reg [3:0] steps,
-    output wire [159:0] sums
+    output wire [159:0] sums,
+    output wire [63:0] matrix_a, matrix_b
 );
     wire [15:0] a_left, b_top;
     wire overflow;
@@ -31,11 +35,11 @@ module tpu_m2_core #(
     reg [25:0] divider_count;
 
     wire reset = ~KEY[0];
-    wire start = ~KEY[1] & start_prev;
+    assign start = ~KEY[1] & start_prev;
     wire array_reset = reset | start;
 
-    // One pulse every second while running.
-    wire step_enable = (divider_count == CLOCK_DIVIDER - 1);
+    // The shared step pulse continues while either method is running.
+    assign step_enable = (divider_count == CLOCK_DIVIDER - 1);
     wire compute_enable = running && step_enable;
 
     // detect when the start button is pressed
@@ -50,7 +54,7 @@ module tpu_m2_core #(
     always @(posedge CLOCK_50) begin
         if (reset || start)
             divider_count <= 26'd0;
-        else if (running) begin
+        else if (running || continue_stepping) begin
             if (step_enable)
                 divider_count <= 26'd0;
             else
@@ -81,7 +85,8 @@ module tpu_m2_core #(
     matrix_4x4_feeder feeder (
         .clock(CLOCK_50), .reset(reset), .start(start), .step_enable(compute_enable),
         .a_top(a_left[3:0]), .a_m1(a_left[7:4]), .a_m2(a_left[11:8]), .a_bottom(a_left[15:12]),
-        .b_left(b_top[3:0]), .b_m1(b_top[7:4]), .b_m2(b_top[11:8]), .b_right(b_top[15:12])
+        .b_left(b_top[3:0]), .b_m1(b_top[7:4]), .b_m2(b_top[11:8]), .b_right(b_top[15:12]),
+        .matrix_a(matrix_a), .matrix_b(matrix_b)
     );
     systolic_array_4x4 array_inst (
         .clk(CLOCK_50), .reset(array_reset), .enable(compute_enable),
@@ -96,154 +101,49 @@ module tpu_m2_core #(
 endmodule
 
 
-module matrix_4x4_feeder(clock, reset, start, step_enable, 
-									a_top, a_m1, a_m2, a_bottom, 
-									b_left, b_m1, b_m2, b_right);
-
-    input clock, reset, start, step_enable;
-
-    output reg [3:0] a_top, a_m1, a_m2, a_bottom;
-    output reg [3:0] b_left, b_m1, b_m2, b_right;
+module matrix_4x4_feeder (
+    input wire clock, reset, start, step_enable,
+    output wire [3:0] a_top, a_m1, a_m2, a_bottom,
+    output wire [3:0] b_left, b_m1, b_m2, b_right,
+    output wire [63:0] matrix_a, matrix_b
+);
+    // Four bits per entry in row-major order, starting at the low nibble.
+    assign matrix_a = 64'h4444_3333_2222_1111;
+    assign matrix_b = 64'h8888_7777_6666_5555;
 
     reg [2:0] cycle_count;
     reg feeding;
 
-    // advance the feeder with the array
     always @(posedge clock) begin
         if (reset) begin
             cycle_count <= 3'd0;
             feeding <= 1'b0;
-        end
-        else if (start) begin
+        end else if (start) begin
             cycle_count <= 3'd0;
             feeding <= 1'b1;
-        end
-        else if (step_enable && feeding) begin
-            if (cycle_count == 3'd6) begin
-                cycle_count <= 3'd7;
+        end else if (step_enable && feeding) begin
+            cycle_count <= cycle_count + 1'b1;
+            if (cycle_count == 3'd6)
                 feeding <= 1'b0;
-            end
-            else begin
-				    cycle_count <= cycle_count + 1'b1;
-            end
         end
     end
 
-    // select the inputs for each computation cycle
-    always @(*) begin
-        a_top = 4'd0;
-		  a_m1 = 4'd0;
-		  a_m2 = 4'd0;
-        a_bottom = 4'd0;
-        b_left = 4'd0;
-		  b_m1 = 4'd0;
-		  b_m2 = 4'd0;
-        b_right = 4'd0;
+    wire [15:0] a_left, b_top;
+    assign {a_bottom, a_m2, a_m1, a_top} = a_left;
+    assign {b_right, b_m2, b_m1, b_left} = b_top;
 
-        if (feeding) begin
-            case (cycle_count)
-                3'd0: begin
-					     a_top = 4'd1;
-						  a_m1 = 4'd0;
-						  a_m2 = 4'd0;
-						  a_bottom = 4'd0;
-						  b_left = 4'd5;
-						  b_m1 = 4'd0;
-						  b_m2 = 4'd0;
-						  b_right = 4'd0;
-                end
-
-                3'd1: begin
-					     a_top = 4'd1;
-						  a_m1 = 4'd2;
-						  a_m2 = 4'd0;
-						  a_bottom = 4'd0;
-						  b_left = 4'd6;
-						  b_m1 = 4'd5;
-						  b_m2 = 4'd0;
-						  b_right = 4'd0;
-                end
-
-                3'd2: begin
-					     a_top = 4'd1;
-						  a_m1 = 4'd2;
-						  a_m2 = 4'd3;
-						  a_bottom = 4'd0;
-						  b_left = 4'd7;
-						  b_m1 = 4'd6;
-						  b_m2 = 4'd5;
-						  b_right = 4'd0;
-					 end
-					 
-                3'd3: begin
-					     a_top = 4'd1;
-						  a_m1 = 4'd2;
-						  a_m2 = 4'd3;
-						  a_bottom = 4'd4;
-						  b_left = 4'd8;
-						  b_m1 = 4'd7;
-						  b_m2 = 4'd6;
-						  b_right = 4'd5;
-					 end
-                
-					 3'd4: begin
-					     a_top = 4'd0;
-						  a_m1 = 4'd2;
-						  a_m2 = 4'd3;
-						  a_bottom = 4'd4;
-						  b_left = 4'd0;
-						  b_m1 = 4'd8;
-						  b_m2 = 4'd7;
-						  b_right = 4'd6;
-					 end
-                
-					 3'd5: begin
-					     a_top = 4'd0;
-						  a_m1 = 4'd0;
-						  a_m2 = 4'd3;
-						  a_bottom = 4'd4;
-						  b_left = 4'd0;
-						  b_m1 = 4'd0;
-						  b_m2 = 4'd8;
-						  b_right = 4'd7;
-					 end
-					 
-                3'd6: begin
-					     a_top = 4'd0;
-						  a_m1 = 4'd0;
-						  a_m2 = 4'd0;
-						  a_bottom = 4'd4;
-						  b_left = 4'd0;
-						  b_m1 = 4'd0;
-						  b_m2 = 4'd0;
-						  b_right = 4'd8;
-					 end
-					
-                3'd7: begin // Redundant case as feeding blocks execution
-					     a_top = 4'd0;
-						  a_m1 = 4'd0;
-						  a_m2 = 4'd0;
-						  a_bottom = 4'd0;
-						  b_left = 4'd0;
-						  b_m1 = 4'd0;
-						  b_m2 = 4'd0;
-						  b_right = 4'd0;
-					end
-					
-                default: begin
-                    a_top = 4'd0;
-						  a_m1 = 4'd0;
-						  a_m2 = 4'd0;
-						  a_bottom = 4'd0;
-						  b_left = 4'd0;
-						  b_m1 = 4'd0;
-						  b_m2 = 4'd0;
-						  b_right = 4'd0;
-                end
-            endcase
+    genvar lane;
+    generate
+        for (lane = 0; lane < 4; lane = lane + 1) begin : feed
+            localparam [2:0] DELAY = lane;
+            // Lane n starts n steps later and feeds four operands.
+            wire [2:0] offset = cycle_count - DELAY;
+            wire [1:0] k = offset[1:0];
+            wire valid = feeding && cycle_count >= DELAY && offset < 3'd4;
+            assign a_left[4*lane +: 4] = valid ? matrix_a[16*lane + 4*k +: 4] : 4'd0;
+            assign b_top[4*lane +: 4] = valid ? matrix_b[16*k + 4*lane +: 4] : 4'd0;
         end
-    end
-
+    endgenerate
 endmodule
 
 module hex_readout(clock, reset, enable, HEX0, HEX1, LEDR9);

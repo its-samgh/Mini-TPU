@@ -1,9 +1,9 @@
 `timescale 1ns / 1ps
 
-// Follow this file in three parts. The existing TPU computes the numbers,
-// matrix_vga_display turns them into pixels, and the course adapter drives VGA.
+// The TPU and the sequential multiplier share inputs and a step pulse.
+// The display turns both result matrices into pixels for the course adapter.
 module tpu_vga #(
-    // At 50 MHz, this gives the TPU one computation step per second.
+    // At 50 MHz, this gives each computation one step per second.
     parameter CLOCK_DIVIDER = 50_000_000
 ) (
     input wire CLOCK_50,
@@ -15,25 +15,38 @@ module tpu_vga #(
     output wire [7:0] VGA_R, VGA_G, VGA_B,
     output wire VGA_HS, VGA_VS, VGA_BLANK_N, VGA_SYNC_N, VGA_CLK
 );
-    // The step count matches HEX. The sums bus carries sixteen 10-bit values.
+    wire start, step_enable, sequential_running;
+    wire [63:0] matrix_a, matrix_b;
+    // The TPU step count matches HEX. Each sums bus carries sixteen values.
     wire [3:0] steps;
     wire [159:0] sums;
+    wire [6:0] sequential_steps;
+    wire [159:0] sequential_sums;
     // The renderer describes one pixel with its screen column, row, and color.
     // color has one bit each for red, green, and blue, in that order.
     wire [7:0] x;
     wire [6:0] y;
     wire [2:0] color;
 
-    // The Milestone 2 core feeds the matrices, runs the MACs, and updates HEX.
+    // Keep the divider running while the sequential multiplier finishes.
     tpu_m2_core #(.CLOCK_DIVIDER(CLOCK_DIVIDER)) compute (
         .CLOCK_50(CLOCK_50), .KEY(KEY), .LEDR(LEDR), .HEX0(HEX0), .HEX1(HEX1),
-        .steps(steps), .sums(sums)
+        .continue_stepping(sequential_running), .start(start), .step_enable(step_enable),
+        .steps(steps), .sums(sums), .matrix_a(matrix_a), .matrix_b(matrix_b)
+    );
+
+    sequential_matrix_4x4 sequential_compute (
+        .clock(CLOCK_50), .reset(!KEY[0]), .start(start), .step_enable(step_enable),
+        .matrix_a(matrix_a), .matrix_b(matrix_b),
+        .running(sequential_running), .steps(sequential_steps), .sums(sequential_sums)
     );
 
     // The renderer walks the picture at the full board clock speed.
     // Its reset is active high, so invert KEY0 to reset it when pressed.
     matrix_vga_display draw (
-        .clock(CLOCK_50), .reset(!KEY[0]), .steps(steps), .sums(sums),
+        .clock(CLOCK_50), .reset(!KEY[0]), .matrix_a(matrix_a), .matrix_b(matrix_b),
+        .steps(steps), .sums(sums), .sequential_steps(sequential_steps),
+        .sequential_sums(sequential_sums),
         .x(x), .y(y), .color(color)
     );
 
@@ -49,18 +62,68 @@ module tpu_vga #(
     );
 endmodule
 
+// Compute one product per enabled edge and visit the result cells in row order.
+module sequential_matrix_4x4 (
+    input wire clock, reset, start, step_enable,
+    input wire [63:0] matrix_a, matrix_b,
+    output reg running,
+    output reg [6:0] steps,
+    output reg [159:0] sums
+);
+    // Before the edge, the step count selects C[row][col] and product k.
+    wire [3:0] cell_index = steps[5:2];
+    wire [1:0] row = steps[5:4];
+    wire [1:0] col = steps[3:2];
+    wire [1:0] k = steps[1:0];
+    wire [3:0] a = matrix_a[16*row + 4*k +: 4];
+    wire [3:0] b = matrix_b[16*k + 4*col +: 4];
+
+    // Seed the accumulator with zero on each cell's first product. This
+    // starts the next cell without spending a separate step clearing it.
+    reg [9:0] accumulated_sum;
+    wire [7:0] product = a * b;
+    wire [9:0] addend = (k == 0) ? 10'd0 : accumulated_sum;
+    wire [9:0] next_sum = addend + {2'b00, product};
+
+    always @(posedge clock) begin
+        if (reset || start) begin
+            running <= !reset;
+            steps <= 0;
+            sums <= 0;
+            accumulated_sum <= 0;
+        end else if (running && step_enable) begin
+            accumulated_sum <= next_sum;
+            sums[10*cell_index +: 10] <= next_sum;
+            steps <= steps + 1'b1;
+            if (steps == 7'd63)
+                running <= 1'b0;
+        end
+    end
+endmodule
+
 // For each screen coordinate, decide what belongs there and output its color.
 module matrix_vga_display (
     input wire clock, reset,
+    input wire [63:0] matrix_a, matrix_b,
     input wire [3:0] steps,
     input wire [159:0] sums,
+    input wire [6:0] sequential_steps,
+    input wire [159:0] sequential_sums,
     output reg [7:0] x,
     output reg [6:0] y,
     output reg [2:0] color
 );
-    // Character codes 0 through 9 are the decimal digits. These codes select
-    // the letters above the grids and an empty character.
-    localparam [3:0] LETTER_A = 10, LETTER_B = 11, LETTER_C = 12, BLANK = 15;
+    localparam [2:0] BLACK = 3'b000, BLUE = 3'b001, GREEN = 3'b010,
+                     CYAN = 3'b011, MAGENTA = 3'b101, YELLOW = 3'b110,
+                     WHITE = 3'b111;
+    // Character codes 0 through 9 are the decimal digits.
+    localparam [4:0] LETTER_A = 10, LETTER_B = 11, LETTER_C = 12,
+                     DASH = 13, ARROW_RIGHT = 14, ARROW_DOWN = 15,
+                     TIMES = 16, BLANK = 17, SLASH = 18,
+                     LETTER_T = 19, LETTER_P = 20, LETTER_U = 21,
+                     LETTER_S = 22, LETTER_E = 23, LETTER_Q = 24;
+    localparam [6:0] TOP_GRID = 40, SEQUENTIAL_GRID = 84, GRID_HEIGHT = 32;
+    localparam [6:0] TOP_LABEL = 30, SEQUENTIAL_LABEL = 76;
 
     // The picture is 160 pixels wide and 120 high. Start at its top-left
     // corner, move right until x=159, then go to the start of the next row.
@@ -77,37 +140,47 @@ module matrix_vga_display (
         end
     end
 
-    // All three grids start at y=40 and have 8-pixel-high cells. A starts
-    // at x=8 and B at x=48, with 8-pixel-wide cells. C starts at x=88 and
-    // has 16-pixel-wide cells to fit three decimal digits.
-    wire [4:0] grid_y = y - 7'd40;
+    // The input grids share the upper result's y range. Both result grids
+    // start at x=88 and use 16-pixel-wide cells to fit three decimal digits.
+    wire in_top_grid = y >= TOP_GRID && y <= TOP_GRID + GRID_HEIGHT;
+    wire in_sequential_grid = y >= SEQUENTIAL_GRID && y <= SEQUENTIAL_GRID + GRID_HEIGHT;
+    wire sequential_row = y >= SEQUENTIAL_LABEL;
+    wire [6:0] label_top = sequential_row ? SEQUENTIAL_LABEL : TOP_LABEL;
+    wire in_label = y >= label_top && y < label_top + 7'd5;
+
+    wire in_a = x >= 8 && x <= 40;
+    wire in_b = x >= 48 && x <= 80;
+    wire [4:0] input_x = in_a ? x - 8'd8 : x - 8'd48;
+    wire [4:0] input_y = y - TOP_GRID;
+    wire [3:0] input_index = {input_y[4:3], input_x[4:3]};
+    wire [63:0] input_matrix = in_a ? matrix_a : matrix_b;
+    wire [3:0] input_value = input_matrix[4*input_index +: 4];
+
+    wire [4:0] c_y = sequential_row ? y - SEQUENTIAL_GRID : y - TOP_GRID;
     wire [5:0] c_x = x - 8'd88;
-
-    // Split each offset into a cell number and a position within that cell.
-    // For example, grid_y=10 is in row 1 and two pixels below its top.
-    // The high bits give row and col. The low bits locate borders and digits.
-    wire [1:0] row = grid_y[4:3];
+    wire [1:0] row = c_y[4:3];
     wire [1:0] col = c_x[5:4];
-
-    // {row, col} packs two 2-bit numbers into 4*row + col. The sums bus puts
-    // C[0][0] in bits 9:0, C[0][1] in bits 19:10, and so on across each row.
-    // The +: 10 syntax takes ten bits starting at the given bit index.
     wire [3:0] cell_index = {row, col};
-    wire [9:0] value = sums[10*cell_index +: 10];
 
-    // A MAC needs four products. Each row down or column right adds one
-    // step for the operands to reach it. C[0][0] finishes at HEX 04 and
-    // C[3][3] at HEX 10. The leading zero bits make each term 4 bits wide.
-    wire [3:0] finish_step = 4'd4 + {2'b00, row} + {2'b00, col};
+    // The TPU waits row + col steps for the first product. The single MAC
+    // waits four steps for each earlier cell in row order.
+    wire [6:0] result_steps = sequential_row ? sequential_steps : {3'b000, steps};
+    wire [6:0] wait_steps = sequential_row ? {1'b0, cell_index, 2'b00} :
+                            {5'b0, row} + {5'b0, col};
+    wire result_started = result_steps > wait_steps;
+    wire result_finished = result_steps >= wait_steps + 7'd4;
+    wire [2:0] result_ink = !result_started ? WHITE : (result_finished ? GREEN : YELLOW);
+    wire method_finished = result_steps == (sequential_row ? 7'd64 : 7'd10);
 
-    // Split the binary sum into decimal digits that the font can draw.
-    // Integer division drops the remainder and % gives the remainder.
-    // For 104, the digits are 1, 0, and 4.
+    // Share decimal conversion between the step counters and result cells.
+    wire [159:0] result_sums = sequential_row ? sequential_sums : sums;
+    wire [9:0] value = in_label ? {3'b000, result_steps} : result_sums[10*cell_index +: 10];
     wire [3:0] hundreds = value / 10'd100;
     wire [3:0] tens = (value / 10'd10) % 10'd10;
     wire [3:0] ones = value % 10'd10;
 
-    reg [3:0] character; // Which digit or letter goes here.
+    reg [4:0] character; // Which digit or symbol goes here.
+    reg [2:0] ink;
     reg [1:0] glyph_x;   // Column inside the character, from 0 to 2.
     reg [2:0] glyph_y;   // Row inside the character, from 0 to 4.
     reg [14:0] glyph;    // All 15 pixels of the selected character.
@@ -115,57 +188,65 @@ module matrix_vga_display (
     // For the current (x, y), start with black and an empty character.
     // This block recalculates the pixel whenever its inputs change.
     always @(*) begin
-        color = 3'b000;
+        color = BLACK;
         character = BLANK;
+        ink = WHITE;
         glyph_x = 0;
         glyph_y = 0;
 
-        // The labels occupy five pixel rows above the matrices. They start
-        // at x=24, 64, and 120. Each start is a multiple of four, so x[1:0]
-        // gives the offset from the label's left edge.
-        if (y >= 30 && y < 35) begin
+        if (in_label) begin
             glyph_x = x[1:0];
-            glyph_y = y - 7'd30;
-            if (x >= 24 && x < 27) character = LETTER_A;
-            if (x >= 64 && x < 67) character = LETTER_B;
-            if (x >= 120 && x < 123) character = LETTER_C;
+            glyph_y = y - label_top;
+            if (x >= 132 && x < 152 && method_finished)
+                ink = GREEN;
+            case (x[7:2])
+                6'd6:  if (!sequential_row) begin character = LETTER_A;    ink = CYAN;    end
+                6'd7:  if (!sequential_row) begin character = ARROW_RIGHT; ink = CYAN;    end
+                6'd16: if (!sequential_row) begin character = LETTER_B;    ink = MAGENTA; end
+                6'd17: if (!sequential_row) begin character = ARROW_DOWN;  ink = MAGENTA; end
+                6'd22: character = LETTER_C;
+                6'd24: character = sequential_row ? LETTER_S : LETTER_T;
+                6'd25: character = sequential_row ? LETTER_E : LETTER_P;
+                6'd26: character = sequential_row ? LETTER_Q : LETTER_U;
+                6'd33: character = {1'b0, tens};
+                6'd34: character = {1'b0, ones};
+                6'd35: character = SLASH;
+                6'd36: character = sequential_row ? 5'd6 : 5'd1;
+                6'd37: character = sequential_row ? 5'd4 : 5'd0;
+                default: character = BLANK;
+            endcase
         end
 
-        // The y=72 row closes the bottom edge of the grids.
-        if (y >= 40 && y <= 72) begin
-            // A and B share this drawing logic. x[2:0] is the horizontal
-            // offset within an 8-pixel cell because both grids start at
-            // multiples of eight. Offset zero draws a blue grid line.
-            if ((x >= 8 && x <= 40) || (x >= 48 && x <= 80)) begin
-                if (x[2:0] == 0 || grid_y[2:0] == 0) begin
-                    color = 3'b001;
-                end else if (x[2:0] >= 2 && x[2:0] <= 4 && grid_y[2:0] >= 2) begin
-                    // Match the fixed preset in matrix_4x4_feeder in
-                    // m2-tpu.v. A's rows repeat 1, 2, 3, 4 and B's rows
-                    // repeat 5, 6, 7, 8. Pick 1 or 5, then add the row number.
-                    character = ((x < 48) ? 4'd1 : 4'd5) + {2'b00, row};
-                    // Each digit starts two pixels right and two down
-                    // from the cell's top-left corner.
-                    glyph_x = x[2:0] - 3'd2;
-                    glyph_y = grid_y[2:0] - 3'd2;
-                end
-            end else if (x >= 88 && x <= 152) begin
-                // C has wider cells, so use the bottom four bits to find
-                // the left edge. At x=152 those bits wrap to zero and draw
-                // the right edge too.
-                if (c_x[3:0] == 0 || grid_y[2:0] == 0) begin
-                    color = 3'b001;
-                end else if (steps >= finish_step && grid_y[2:0] >= 2) begin
-                    // Once the MAC finishes, draw the number right-aligned.
-                    // Each digit slot is 4 pixels wide, with 3 for the
-                    // character and 1 for spacing. Slots 1, 2, and 3 are
-                    // hundreds, tens, and ones. Blank slots hide leading zeros.
-                    glyph_x = c_x[1:0];
-                    glyph_y = grid_y[2:0] - 3'd2;
+        if (x >= 43 && x < 46 && y >= 54 && y < 59) begin
+            character = TIMES;
+            glyph_x = x - 8'd43;
+            glyph_y = y - 7'd54;
+        end
+
+        if (in_top_grid && (in_a || in_b)) begin
+            if (input_x[2:0] == 0 || input_y[2:0] == 0) begin
+                color = BLUE;
+            end else if (input_x[2:0] >= 2 && input_x[2:0] <= 4 && input_y[2:0] >= 2) begin
+                character = {1'b0, input_value};
+                ink = in_a ? CYAN : MAGENTA;
+                glyph_x = input_x[2:0] - 3'd2;
+                glyph_y = input_y[2:0] - 3'd2;
+            end
+        end else if ((in_top_grid || in_sequential_grid) && x >= 88 && x <= 152) begin
+            if (c_x[3:0] == 0 || c_y[2:0] == 0) begin
+                color = BLUE;
+            end else if (c_y[2:0] >= 2) begin
+                // Use the middle slot for the dash and right-align sums.
+                glyph_x = c_x[1:0];
+                glyph_y = c_y[2:0] - 3'd2;
+                ink = result_ink;
+                if (!result_started) begin
+                    if (c_x[3:2] == 2'd2) character = DASH;
+                end else begin
                     case (c_x[3:2])
-                        2'd1: if (value >= 100) character = hundreds;
-                        2'd2: if (value >= 10) character = tens;
-                        2'd3: character = ones;
+                        2'd1: if (value >= 100) character = {1'b0, hundreds};
+                        2'd2: if (value >= 10) character = {1'b0, tens};
+                        2'd3: character = {1'b0, ones};
                         default: character = BLANK;
                     endcase
                 end
@@ -174,10 +255,10 @@ module matrix_vga_display (
 
         // The top-left pixel is bit 14. Move down by subtracting three bits
         // per row, then move right by subtracting one bit per column.
-        // Paint the pixel white when the selected bit is 1.
+        // Use the selected ink when the stencil bit is 1.
         glyph = font(character);
         if (glyph_x < 3 && glyph_y < 5 && glyph[14 - 3*glyph_y - glyph_x])
-            color = 3'b111;
+            color = ink;
     end
 
     // A glyph is a 3-by-5 stencil. Read each group of three bits as one
@@ -187,24 +268,35 @@ module matrix_vga_display (
     //   111   ###
     //   100   #..
     //   111   ###
-    // The default stencil is empty, so it contributes no white pixels.
+    // The default stencil is empty, so it contributes no pixels.
     function [14:0] font;
-        input [3:0] ch;
+        input [4:0] ch;
         begin
             case (ch)
-                4'd0: font = 15'b111_101_101_101_111;
-                4'd1: font = 15'b010_110_010_010_111;
-                4'd2: font = 15'b111_001_111_100_111;
-                4'd3: font = 15'b111_001_111_001_111;
-                4'd4: font = 15'b101_101_111_001_001;
-                4'd5: font = 15'b111_100_111_001_111;
-                4'd6: font = 15'b111_100_111_101_111;
-                4'd7: font = 15'b111_001_010_010_010;
-                4'd8: font = 15'b111_101_111_101_111;
-                4'd9: font = 15'b111_101_111_001_111;
+                5'd0: font = 15'b111_101_101_101_111;
+                5'd1: font = 15'b010_110_010_010_111;
+                5'd2: font = 15'b111_001_111_100_111;
+                5'd3: font = 15'b111_001_111_001_111;
+                5'd4: font = 15'b101_101_111_001_001;
+                5'd5: font = 15'b111_100_111_001_111;
+                5'd6: font = 15'b111_100_111_101_111;
+                5'd7: font = 15'b111_001_010_010_010;
+                5'd8: font = 15'b111_101_111_101_111;
+                5'd9: font = 15'b111_101_111_001_111;
                 LETTER_A: font = 15'b010_101_111_101_101;
                 LETTER_B: font = 15'b110_101_110_101_110;
                 LETTER_C: font = 15'b111_100_100_100_111;
+                DASH: font = 15'b000_000_111_000_000;
+                ARROW_RIGHT: font = 15'b100_010_111_010_100;
+                ARROW_DOWN: font = 15'b010_010_010_111_010;
+                TIMES: font = 15'b000_101_010_101_000;
+                SLASH: font = 15'b001_001_010_100_100;
+                LETTER_T: font = 15'b111_010_010_010_010;
+                LETTER_P: font = 15'b110_101_110_100_100;
+                LETTER_U: font = 15'b101_101_101_101_111;
+                LETTER_S: font = 15'b111_100_111_001_111;
+                LETTER_E: font = 15'b111_100_110_100_111;
+                LETTER_Q: font = 15'b111_101_101_111_001;
                 default: font = 0;
             endcase
         end

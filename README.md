@@ -1,8 +1,8 @@
 # Mini-TPU
 
-Mini-TPU is an ECE241 project to build a Verilog matrix multiplier on the DE1-SoC FPGA board. An input feeder streams one fixed pair of matrices into a 4×4 systolic array of multiply-accumulate (MAC) units. VGA shows the inputs and reveals each result as it finishes. The board's HEX displays show the cycle count.
+Mini-TPU is an ECE241 project to build a Verilog matrix multiplier on the DE1-SoC FPGA board. The VGA demo compares a 4×4 systolic array of multiply-accumulate (MAC) units with a sequential single-MAC multiplier. Both use the same fixed inputs, and the board's HEX displays show the TPU step count.
 
-[Simple VGA demo and code walkthrough](doc/vga.md)
+[VGA comparison demo and code walkthrough](doc/vga.md)
 
 ## Week 9
 
