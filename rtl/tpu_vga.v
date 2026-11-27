@@ -1,45 +1,45 @@
 `timescale 1ns / 1ps
 
-// Follow this file in three parts. The existing TPU computes the numbers,
-// matrix_vga_display turns them into pixels, and the course adapter drives VGA.
 module tpu_vga #(
-    // At 50 MHz, this gives the TPU one computation step per second.
     parameter CLOCK_DIVIDER = 50_000_000
 ) (
     input wire CLOCK_50,
-    // The buttons read 0 when pressed. KEY0 resets and KEY1 starts a run.
+    input wire PS2_CLK, PS2_DAT,
     input wire [1:0] KEY,
     output wire [6:0] HEX0, HEX1,
     output wire [9:0] LEDR,
-    // The course adapter drives these pins on the VGA connector.
     output wire [7:0] VGA_R, VGA_G, VGA_B,
     output wire VGA_HS, VGA_VS, VGA_BLANK_N, VGA_SYNC_N, VGA_CLK
 );
-    // The step count matches HEX. The sums bus carries sixteen 10-bit values.
     wire [3:0] steps;
     wire [159:0] sums;
-    // The renderer describes one pixel with its screen column, row, and color.
-    // color has one bit each for red, green, and blue, in that order.
+    wire [63:0] matrix_A, matrix_B;
+    wire [5:0] cell_index;
+    wire matrices_ready;
+    wire [3:0] keyboard_value;
+    wire input_valid, input_error;
     wire [7:0] x;
     wire [6:0] y;
     wire [2:0] color;
 
-    // The Milestone 2 core feeds the matrices, runs the MACs, and updates HEX.
     tpu_m2_core #(.CLOCK_DIVIDER(CLOCK_DIVIDER)) compute (
-        .CLOCK_50(CLOCK_50), .KEY(KEY), .LEDR(LEDR), .HEX0(HEX0), .HEX1(HEX1),
-        .steps(steps), .sums(sums)
+        .CLOCK_50(CLOCK_50), .PS2_CLK(PS2_CLK), .PS2_DAT(PS2_DAT),
+        .KEY(KEY), .LEDR(LEDR), .HEX0(HEX0), .HEX1(HEX1),
+        .steps(steps), .sums(sums),
+        .matrix_A(matrix_A), .matrix_B(matrix_B),
+        .cell_index(cell_index), .matrices_ready(matrices_ready),
+        .keyboard_value(keyboard_value), .input_valid(input_valid),
+        .input_error(input_error)
     );
 
-    // The renderer walks the picture at the full board clock speed.
-    // Its reset is active high, so invert KEY0 to reset it when pressed.
     matrix_vga_display draw (
         .clock(CLOCK_50), .reset(!KEY[0]), .steps(steps), .sums(sums),
-        .x(x), .y(y), .color(color)
+        .matrix_A(matrix_A), .matrix_B(matrix_B),
+        .input_cell_index(cell_index), .matrices_ready(matrices_ready),
+        .keyboard_value(keyboard_value), .input_valid(input_valid),
+        .input_error(input_error), .x(x), .y(y), .color(color)
     );
 
-    // The adapter starts with a black image in video memory. It saves the
-    // pixel at (x, y) on every board clock while KEY0 is released. It also
-    // reads that memory at its own pixel clock to refresh the monitor.
     vga_adapter #(
         .RESOLUTION("160x120"), .COLOR_DEPTH(3), .BACKGROUND_IMAGE("vga/black.mif")
     ) adapter (
@@ -49,22 +49,22 @@ module tpu_vga #(
     );
 endmodule
 
-// For each screen coordinate, decide what belongs there and output its color.
 module matrix_vga_display (
     input wire clock, reset,
     input wire [3:0] steps,
     input wire [159:0] sums,
+    input wire [63:0] matrix_A, matrix_B,
+    input wire [5:0] input_cell_index,
+    input wire matrices_ready,
+    input wire [3:0] keyboard_value,
+    input wire input_valid, input_error,
     output reg [7:0] x,
     output reg [6:0] y,
     output reg [2:0] color
 );
-    // Character codes 0 through 9 are the decimal digits. These codes select
-    // the letters above the grids and an empty character.
     localparam [3:0] LETTER_A = 10, LETTER_B = 11, LETTER_C = 12, BLANK = 15;
 
-    // The picture is 160 pixels wide and 120 high. Start at its top-left
-    // corner, move right until x=159, then go to the start of the next row.
-    // After y=119, wrap back to (0, 0) and redraw the picture.
+    // Scan the original 160x120 picture continuously.
     always @(posedge clock) begin
         if (reset) begin
             x <= 0;
@@ -77,52 +77,44 @@ module matrix_vga_display (
         end
     end
 
-    // All three grids start at y=40 and have 8-pixel-high cells. A starts
-    // at x=8 and B at x=48, with 8-pixel-wide cells. C starts at x=88 and
-    // has 16-pixel-wide cells to fit three decimal digits.
     wire [4:0] grid_y = y - 7'd40;
     wire [5:0] c_x = x - 8'd88;
-
-    // Split each offset into a cell number and a position within that cell.
-    // For example, grid_y=10 is in row 1 and two pixels below its top.
-    // The high bits give row and col. The low bits locate borders and digits.
     wire [1:0] row = grid_y[4:3];
     wire [1:0] col = c_x[5:4];
 
-    // {row, col} packs two 2-bit numbers into 4*row + col. The sums bus puts
-    // C[0][0] in bits 9:0, C[0][1] in bits 19:10, and so on across each row.
-    // The +: 10 syntax takes ten bits starting at the given bit index.
+    // Matrix C: original result selection and reveal timing.
     wire [3:0] cell_index = {row, col};
     wire [9:0] value = sums[10*cell_index +: 10];
-
-    // A MAC needs four products. Each row down or column right adds one
-    // step for the operands to reach it. C[0][0] finishes at HEX 04 and
-    // C[3][3] at HEX 10. The leading zero bits make each term 4 bits wide.
     wire [3:0] finish_step = 4'd4 + {2'b00, row} + {2'b00, col};
-
-    // Split the binary sum into decimal digits that the font can draw.
-    // Integer division drops the remainder and % gives the remainder.
-    // For 104, the digits are 1, 0, and 4.
     wire [3:0] hundreds = value / 10'd100;
     wire [3:0] tens = (value / 10'd10) % 10'd10;
     wire [3:0] ones = value % 10'd10;
 
-    reg [3:0] character; // Which digit or letter goes here.
-    reg [1:0] glyph_x;   // Column inside the character, from 0 to 2.
-    reg [2:0] glyph_y;   // Row inside the character, from 0 to 4.
-    reg [14:0] glyph;    // All 15 pixels of the selected character.
+    // A and B: select the stored value for the current pixel's cell.
+    wire drawing_B = (x >= 48);
+    wire [4:0] ab_x = drawing_B ? (x - 8'd48) : (x - 8'd8);
+    wire [1:0] ab_col = ab_x[4:3];
+    wire [3:0] ab_cell = {row, ab_col};
+    wire [5:0] global_cell = {1'b0, drawing_B, ab_cell};
+    wire selected = !matrices_ready && (global_cell == input_cell_index);
+    wire filled = (global_cell < input_cell_index);
+    wire [3:0] stored_value = drawing_B ? matrix_B[4*ab_cell +: 4] :
+                                         matrix_A[4*ab_cell +: 4];
+    wire [3:0] ab_value = selected ? keyboard_value : stored_value;
+    wire show_value = filled || (selected && input_valid);
 
-    // For the current (x, y), start with black and an empty character.
-    // This block recalculates the pixel whenever its inputs change.
+    reg [3:0] character;
+    reg [1:0] glyph_x;
+    reg [2:0] glyph_y;
+    reg [14:0] glyph;
+
     always @(*) begin
         color = 3'b000;
         character = BLANK;
         glyph_x = 0;
         glyph_y = 0;
 
-        // The labels occupy five pixel rows above the matrices. They start
-        // at x=24, 64, and 120. Each start is a multiple of four, so x[1:0]
-        // gives the offset from the label's left edge.
+        // Original labels.
         if (y >= 30 && y < 35) begin
             glyph_x = x[1:0];
             glyph_y = y - 7'd30;
@@ -131,35 +123,29 @@ module matrix_vga_display (
             if (x >= 120 && x < 123) character = LETTER_C;
         end
 
-        // The y=72 row closes the bottom edge of the grids.
         if (y >= 40 && y <= 72) begin
-            // A and B share this drawing logic. x[2:0] is the horizontal
-            // offset within an 8-pixel cell because both grids start at
-            // multiples of eight. Offset zero draws a blue grid line.
             if ((x >= 8 && x <= 40) || (x >= 48 && x <= 80)) begin
                 if (x[2:0] == 0 || grid_y[2:0] == 0) begin
                     color = 3'b001;
-                end else if (x[2:0] >= 2 && x[2:0] <= 4 && grid_y[2:0] >= 2) begin
-                    // Match the fixed preset in matrix_4x4_feeder in
-                    // m2-tpu.v. A's rows repeat 1, 2, 3, 4 and B's rows
-                    // repeat 5, 6, 7, 8. Pick 1 or 5, then add the row number.
-                    character = ((x < 48) ? 4'd1 : 4'd5) + {2'b00, row};
-                    // Each digit starts two pixels right and two down
-                    // from the cell's top-left corner.
-                    glyph_x = x[2:0] - 3'd2;
-                    glyph_y = grid_y[2:0] - 3'd2;
+                end else begin
+                    // Green selected cell; keep original blue grid.
+                    if (selected)
+                        color = input_error ? 3'b100 : 3'b010;
+
+                    // Original single-digit placement, now using live data.
+                    if (show_value && ab_value <= 4'd9 &&
+                        x[2:0] >= 2 && x[2:0] <= 4 &&
+                        grid_y[2:0] >= 2 && grid_y[2:0] <= 6) begin
+                        character = ab_value;
+                        glyph_x = x[2:0] - 3'd2;
+                        glyph_y = grid_y[2:0] - 3'd2;
+                    end
                 end
             end else if (x >= 88 && x <= 152) begin
-                // C has wider cells, so use the bottom four bits to find
-                // the left edge. At x=152 those bits wrap to zero and draw
-                // the right edge too.
+                // Original Matrix C drawing logic.
                 if (c_x[3:0] == 0 || grid_y[2:0] == 0) begin
                     color = 3'b001;
                 end else if (steps >= finish_step && grid_y[2:0] >= 2) begin
-                    // Once the MAC finishes, draw the number right-aligned.
-                    // Each digit slot is 4 pixels wide, with 3 for the
-                    // character and 1 for spacing. Slots 1, 2, and 3 are
-                    // hundreds, tens, and ones. Blank slots hide leading zeros.
                     glyph_x = c_x[1:0];
                     glyph_y = grid_y[2:0] - 3'd2;
                     case (c_x[3:2])
@@ -172,22 +158,12 @@ module matrix_vga_display (
             end
         end
 
-        // The top-left pixel is bit 14. Move down by subtracting three bits
-        // per row, then move right by subtracting one bit per column.
-        // Paint the pixel white when the selected bit is 1.
         glyph = font(character);
         if (glyph_x < 3 && glyph_y < 5 && glyph[14 - 3*glyph_y - glyph_x])
             color = 3'b111;
     end
 
-    // A glyph is a 3-by-5 stencil. Read each group of three bits as one
-    // row, starting at the top. For 2, the five rows are shown below.
-    //   111   ###
-    //   001   ..#
-    //   111   ###
-    //   100   #..
-    //   111   ###
-    // The default stencil is empty, so it contributes no white pixels.
+    // Original 3x5 font.
     function [14:0] font;
         input [3:0] ch;
         begin
