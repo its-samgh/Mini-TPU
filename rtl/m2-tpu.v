@@ -8,6 +8,7 @@ module tpu_m2 #(
 );
     tpu_m2_core #(.CLOCK_DIVIDER(CLOCK_DIVIDER)) core (
         .CLOCK_50(CLOCK_50), .KEY(KEY), .LEDR(LEDR), .HEX0(HEX0), .HEX1(HEX1),
+        .speed_mode(2'b01), .manual_step(1'b0),
         .continue_stepping(1'b0), .start(), .step_enable(),
         .steps(), .sums(), .matrix_a(), .matrix_b()
     );
@@ -19,6 +20,8 @@ module tpu_m2_core #(
 ) (
     input wire CLOCK_50,
     input wire [1:0] KEY,
+    input wire [1:0] speed_mode,
+    input wire manual_step,
     input wire continue_stepping,
     output wire [9:0] LEDR,
     output wire [6:0] HEX1, HEX0,
@@ -32,14 +35,26 @@ module tpu_m2_core #(
 
     reg start_prev;
     reg running;
-    reg [25:0] divider_count;
 
     wire reset = ~KEY[0];
     assign start = ~KEY[1] & start_prev;
     wire array_reset = reset | start;
 
-    // The shared step pulse continues while either method is running.
-    assign step_enable = (divider_count == CLOCK_DIVIDER - 1);
+    localparam DIVIDER_BITS = (CLOCK_DIVIDER > 1) ? $clog2(CLOCK_DIVIDER) : 1;
+    localparam [DIVIDER_BITS-1:0] ONE_HZ_LIMIT = CLOCK_DIVIDER - 1;
+    localparam [DIVIDER_BITS-1:0] FOUR_HZ_LIMIT = (CLOCK_DIVIDER < 4) ? 0 : CLOCK_DIVIDER / 4 - 1;
+    localparam [DIVIDER_BITS-1:0] EIGHT_HZ_LIMIT = (CLOCK_DIVIDER < 8) ? 0 : CLOCK_DIVIDER / 8 - 1;
+    reg [DIVIDER_BITS-1:0] divider_count;
+    reg [1:0] previous_speed;
+
+    wire pacing = running || continue_stepping;
+    wire speed_changed = speed_mode != previous_speed;
+    wire manual_mode = (speed_mode == 2'b00);
+    wire [DIVIDER_BITS-1:0] divider_limit = (speed_mode == 2'b11) ? EIGHT_HZ_LIMIT :
+                                          (speed_mode == 2'b10) ? FOUR_HZ_LIMIT : ONE_HZ_LIMIT;
+    // Both methods take this same step, and the VGA scanner runs independently.
+    assign step_enable = pacing && !array_reset && !speed_changed &&
+                         (manual_mode ? manual_step : divider_count == divider_limit);
     wire compute_enable = running && step_enable;
 
     // detect when the start button is pressed
@@ -50,18 +65,13 @@ module tpu_m2_core #(
             start_prev <= KEY[1];
     end
 
-    // divide the 50 mhz clock into computation steps
+    // A mode change discards the old timing interval and leaves the sums alone.
     always @(posedge CLOCK_50) begin
-        if (reset || start)
-            divider_count <= 26'd0;
-        else if (running || continue_stepping) begin
-            if (step_enable)
-                divider_count <= 26'd0;
-            else
-                divider_count <= divider_count + 1'b1;
-        end
+        previous_speed <= speed_mode;
+        if (array_reset || !pacing || speed_changed || manual_mode || step_enable)
+            divider_count <= 0;
         else
-            divider_count <= 26'd0;
+            divider_count <= divider_count + 1'b1;
     end
 
     // track how many computation steps have completed

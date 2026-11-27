@@ -3,18 +3,27 @@
 // The TPU and the sequential multiplier share inputs and a step pulse.
 // The display turns both result matrices into pixels for the course adapter.
 module tpu_vga #(
-    // At 50 MHz, this gives each computation one step per second.
-    parameter CLOCK_DIVIDER = 50_000_000
+    // At 50 MHz, the slow speed is one step per second and KEY2 debounce is 10 ms.
+    parameter CLOCK_DIVIDER = 50_000_000,
+    parameter KEY2_DEBOUNCE_CYCLES = 500_000
 ) (
     input wire CLOCK_50,
-    // The buttons read 0 when pressed. KEY0 resets and KEY1 starts a run.
-    input wire [1:0] KEY,
+    // The buttons read 0 when pressed. KEY2 steps once in manual mode.
+    input wire [2:0] KEY,
+    input wire [1:0] SW,
     output wire [6:0] HEX0, HEX1, HEX2, HEX3,
     output wire [9:0] LEDR,
     // The course adapter drives these pins on the VGA connector.
     output wire [7:0] VGA_R, VGA_G, VGA_B,
     output wire VGA_HS, VGA_VS, VGA_BLANK_N, VGA_SYNC_N, VGA_CLK
 );
+    wire reset = !KEY[0];
+    localparam DEBOUNCE_BITS = (KEY2_DEBOUNCE_CYCLES > 1) ? $clog2(KEY2_DEBOUNCE_CYCLES) : 1;
+    localparam [DEBOUNCE_BITS-1:0] DEBOUNCE_LIMIT = KEY2_DEBOUNCE_CYCLES - 1;
+    reg [1:0] speed_meta, speed_mode;
+    reg key2_meta, key2_sync, key2_pressed, manual_step;
+    reg [DEBOUNCE_BITS-1:0] debounce_count;
+
     wire start, step_enable, sequential_running;
     wire [63:0] matrix_a, matrix_b;
     // Each sums bus carries sixteen values.
@@ -30,15 +39,46 @@ module tpu_vga #(
     wire [6:0] y;
     wire [2:0] color;
 
-    // Keep the divider running while the sequential multiplier finishes.
+    // Synchronize the switches and KEY2 to the board clock. Debounce both
+    // KEY2 edges and emit a single pulse when a press is confirmed.
+    always @(posedge CLOCK_50) begin
+        if (reset) begin
+            speed_meta <= 0;
+            speed_mode <= 0;
+            key2_meta <= 0;
+            key2_sync <= 0;
+            key2_pressed <= 0;
+            manual_step <= 0;
+            debounce_count <= 0;
+        end else begin
+            speed_meta <= SW;
+            speed_mode <= speed_meta;
+            key2_meta <= !KEY[2];
+            key2_sync <= key2_meta;
+            manual_step <= 1'b0;
+
+            if (key2_sync == key2_pressed) begin
+                debounce_count <= 0;
+            end else if (debounce_count == DEBOUNCE_LIMIT) begin
+                debounce_count <= 0;
+                key2_pressed <= key2_sync;
+                manual_step <= key2_sync;
+            end else begin
+                debounce_count <= debounce_count + 1'b1;
+            end
+        end
+    end
+
+    // Keep stepping at the selected rate until the sequential multiplier finishes.
     tpu_m2_core #(.CLOCK_DIVIDER(CLOCK_DIVIDER)) compute (
-        .CLOCK_50(CLOCK_50), .KEY(KEY), .LEDR(LEDR), .HEX0(HEX0), .HEX1(HEX1),
+        .CLOCK_50(CLOCK_50), .KEY(KEY[1:0]), .LEDR(LEDR), .HEX0(HEX0), .HEX1(HEX1),
+        .speed_mode(speed_mode), .manual_step(manual_step),
         .continue_stepping(sequential_running), .start(start), .step_enable(step_enable),
         .steps(steps), .sums(sums), .matrix_a(matrix_a), .matrix_b(matrix_b)
     );
 
     sequential_matrix_4x4 sequential_compute (
-        .clock(CLOCK_50), .reset(!KEY[0]), .start(start), .step_enable(step_enable),
+        .clock(CLOCK_50), .reset(reset), .start(start), .step_enable(step_enable),
         .matrix_a(matrix_a), .matrix_b(matrix_b),
         .running(sequential_running), .steps(sequential_steps), .sums(sequential_sums)
     );
@@ -48,9 +88,8 @@ module tpu_vga #(
     seg7 sequential_tens_display (sequential_tens, HEX3);
 
     // The renderer walks the picture at the full board clock speed.
-    // Its reset is active high, so invert KEY0 to reset it when pressed.
     matrix_vga_display draw (
-        .clock(CLOCK_50), .reset(!KEY[0]), .matrix_a(matrix_a), .matrix_b(matrix_b),
+        .clock(CLOCK_50), .reset(reset), .matrix_a(matrix_a), .matrix_b(matrix_b),
         .steps(steps), .sums(sums), .sequential_steps(sequential_steps),
         .sequential_sums(sequential_sums),
         .x(x), .y(y), .color(color)
