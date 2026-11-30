@@ -3,6 +3,7 @@
 // Enter A, then B, in row-major order. Keep both matrices stable once full.
 module matrix_keyboard_input (
     input wire clock, reset, PS2_CLK, PS2_DAT,
+    input wire [2:0] matrix_size,
     output reg [63:0] matrix_a, matrix_b,
     output reg [5:0] cell_index,
     output wire matrices_ready,
@@ -10,7 +11,11 @@ module matrix_keyboard_input (
     output wire input_valid, input_error
 );
     wire value_ready;
-    assign matrices_ready = (cell_index == 6'd32);
+    wire [5:0] cells_per_matrix = matrix_size * matrix_size;
+    assign matrices_ready = (cell_index == 2 * cells_per_matrix);
+    reg [1:0] entry_row, entry_col;
+    reg entering_b;
+    wire [3:0] storage_index = {entry_row, entry_col};
 
     keyboard_decoder decoder (
         .CLOCK_50(clock), .reset(reset), .PS2_CLK(PS2_CLK), .PS2_DAT(PS2_DAT),
@@ -23,12 +28,24 @@ module matrix_keyboard_input (
             matrix_a <= 0;
             matrix_b <= 0;
             cell_index <= 0;
+            entry_row <= 0;
+            entry_col <= 0;
+            entering_b <= 0;
         end else if (value_ready && !matrices_ready) begin
-            if (cell_index < 6'd16)
-                matrix_a[4*cell_index[3:0] +: 4] <= value;
+            if (!entering_b)
+                matrix_a[4*storage_index +: 4] <= value;
             else
-                matrix_b[4*cell_index[3:0] +: 4] <= value;
+                matrix_b[4*storage_index +: 4] <= value;
             cell_index <= cell_index + 1'b1;
+            if ({1'b0, entry_col} == matrix_size - 3'd1) begin
+                entry_col <= 0;
+                if ({1'b0, entry_row} == matrix_size - 3'd1) begin
+                    entry_row <= 0;
+                    entering_b <= 1;
+                end else
+                    entry_row <= entry_row + 1'b1;
+            end else
+                entry_col <= entry_col + 1'b1;
         end
     end
 endmodule

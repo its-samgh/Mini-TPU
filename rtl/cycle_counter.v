@@ -5,17 +5,19 @@ module cycle_counter (
     input wire reset,
     input wire start,
     input wire step_enable,
+    input wire [2:0] matrix_size,
     output wire compute_enable,
     output wire done,
     output reg running,
     output reg [3:0] cycles
 );
-    // Four products plus three row delays and three column delays.
-    localparam [3:0] TOTAL_CYCLES = 4'd10;
+    // N products plus N-1 row delays and N-1 column delays: 3*N-2.
+    wire [3:0] total_cycles = (matrix_size == 3'd2) ? 4'd4 :
+                              (matrix_size == 3'd3) ? 4'd7 : 4'd10;
 
     // Before each enabled edge, cycles is the feeder's zero-based step index.
     assign compute_enable = running && step_enable && !reset && !start;
-    assign done = (cycles == TOTAL_CYCLES);
+    assign done = (cycles == total_cycles);
 
     always @(posedge clk) begin
         if (reset) begin
@@ -26,7 +28,7 @@ module cycle_counter (
             cycles <= 4'd0;
         end else if (compute_enable) begin
             cycles <= cycles + 4'd1;
-            if (cycles == TOTAL_CYCLES - 4'd1)
+            if (cycles == total_cycles - 4'd1)
                 running <= 1'b0;
         end
     end
