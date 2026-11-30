@@ -11,7 +11,7 @@ module tpu_vga #(
     input wire PS2_CLK, PS2_DAT,
     // The buttons read 0 when pressed. KEY2 steps once in manual mode.
     input wire [2:0] KEY,
-    input wire [1:0] SW,
+    input wire [3:0] SW,
     output wire [6:0] HEX0, HEX1, HEX2, HEX3,
     output wire [9:0] LEDR,
     // The course adapter drives these pins on the VGA connector.
@@ -22,6 +22,12 @@ module tpu_vga #(
     localparam DEBOUNCE_BITS = (KEY2_DEBOUNCE_CYCLES > 1) ? $clog2(KEY2_DEBOUNCE_CYCLES) : 1;
     localparam [DEBOUNCE_BITS-1:0] DEBOUNCE_LIMIT = KEY2_DEBOUNCE_CYCLES - 1;
     reg [1:0] speed_meta, speed_mode;
+    reg [1:0] size_meta, size_mode;
+    reg size_locked;
+    reg [2:0] entry_size;
+    wire [2:0] selected_size = (size_mode == 2'b01) ? 3'd2 :
+                               (size_mode == 2'b10) ? 3'd3 : 3'd4;
+    wire [2:0] matrix_size = size_locked ? entry_size : selected_size;
     reg key2_meta, key2_sync, key2_pressed, manual_step;
     reg [DEBOUNCE_BITS-1:0] debounce_count;
 
@@ -56,7 +62,7 @@ module tpu_vga #(
             manual_step <= 0;
             debounce_count <= 0;
         end else begin
-            speed_meta <= SW;
+            speed_meta <= SW[1:0];
             speed_mode <= speed_meta;
             key2_meta <= !KEY[2];
             key2_sync <= key2_meta;
@@ -74,9 +80,24 @@ module tpu_vga #(
         end
     end
 
+    // Preview the selected size until the first digit is typed. Keep that
+    // size through entry, computation and restart; KEY0 starts a new pair.
+    always @(posedge CLOCK_50) begin
+        size_meta <= SW[3:2];
+        size_mode <= size_meta;
+        if (reset) begin
+            size_locked <= 1'b0;
+            entry_size <= 3'd4;
+        end else if (!size_locked && input_valid) begin
+            size_locked <= 1'b1;
+            entry_size <= selected_size;
+        end
+    end
+
     matrix_keyboard_input keyboard (
         .clock(CLOCK_50), .reset(reset), .PS2_CLK(PS2_CLK), .PS2_DAT(PS2_DAT),
-        .matrix_a(matrix_a), .matrix_b(matrix_b), .cell_index(input_cell_index),
+        .matrix_size(matrix_size), .matrix_a(matrix_a), .matrix_b(matrix_b),
+        .cell_index(input_cell_index),
         .matrices_ready(matrices_ready), .value(keyboard_value),
         .input_valid(input_valid), .input_error(input_error)
     );
@@ -84,7 +105,8 @@ module tpu_vga #(
     // Keep stepping at the selected rate until the sequential multiplier finishes.
     tpu_m2_core #(.CLOCK_DIVIDER(CLOCK_DIVIDER)) compute (
         .CLOCK_50(CLOCK_50), .KEY(KEY[1:0]), .LEDR(tpu_leds), .HEX0(HEX0), .HEX1(HEX1),
-        .matrix_a(matrix_a), .matrix_b(matrix_b), .inputs_ready(matrices_ready),
+        .matrix_a(matrix_a), .matrix_b(matrix_b), .matrix_size(matrix_size),
+        .inputs_ready(matrices_ready),
         .speed_mode(speed_mode), .manual_step(manual_step),
         .continue_stepping(sequential_running), .start(start), .step_enable(step_enable),
         .steps(steps), .sums(sums)
@@ -92,7 +114,7 @@ module tpu_vga #(
 
     sequential_matrix_4x4 sequential_compute (
         .clock(CLOCK_50), .reset(reset), .start(start), .step_enable(step_enable),
-        .matrix_a(matrix_a), .matrix_b(matrix_b),
+        .matrix_a(matrix_a), .matrix_b(matrix_b), .matrix_size(matrix_size),
         .running(sequential_running), .steps(sequential_steps), .sums(sequential_sums)
     );
 
@@ -108,7 +130,8 @@ module tpu_vga #(
     // The renderer walks the picture at the full board clock speed.
     matrix_vga_display draw (
         .clock(CLOCK_50), .reset(reset), .matrix_a(matrix_a), .matrix_b(matrix_b),
-        .input_cell_index(input_cell_index), .keyboard_value(keyboard_value),
+        .matrix_size(matrix_size), .input_cell_index(input_cell_index),
+        .keyboard_value(keyboard_value),
         .input_valid(input_valid), .input_error(input_error),
         .steps(steps), .sums(sums), .sequential_steps(sequential_steps),
         .sequential_sums(sequential_sums),
@@ -130,16 +153,15 @@ endmodule
 // Compute one product per enabled edge and visit the result cells in row order.
 module sequential_matrix_4x4 (
     input wire clock, reset, start, step_enable,
+    input wire [2:0] matrix_size,
     input wire [63:0] matrix_a, matrix_b,
     output reg running,
     output reg [6:0] steps,
     output reg [159:0] sums
 );
-    // Before the edge, the step count selects C[row][col] and product k.
-    wire [3:0] cell_index = steps[5:2];
-    wire [1:0] row = steps[5:4];
-    wire [1:0] col = steps[3:2];
-    wire [1:0] k = steps[1:0];
+    // Visit only the active NxN cells, using the 4-wide storage stride.
+    reg [1:0] row, col, k;
+    wire [3:0] cell_index = {row, col};
     wire [3:0] a = matrix_a[16*row + 4*k +: 4];
     wire [3:0] b = matrix_b[16*k + 4*col +: 4];
 
@@ -156,12 +178,25 @@ module sequential_matrix_4x4 (
             steps <= 0;
             sums <= 0;
             accumulated_sum <= 0;
+            row <= 0;
+            col <= 0;
+            k <= 0;
         end else if (running && step_enable) begin
             accumulated_sum <= next_sum;
             sums[10*cell_index +: 10] <= next_sum;
             steps <= steps + 1'b1;
-            if (steps == 7'd63)
-                running <= 1'b0;
+            if ({1'b0, k} == matrix_size - 3'd1) begin
+                k <= 0;
+                if ({1'b0, col} == matrix_size - 3'd1) begin
+                    col <= 0;
+                    if ({1'b0, row} == matrix_size - 3'd1)
+                        running <= 1'b0;
+                    else
+                        row <= row + 1'b1;
+                end else
+                    col <= col + 1'b1;
+            end else
+                k <= k + 1'b1;
         end
     end
 endmodule
@@ -169,6 +204,7 @@ endmodule
 // For each screen coordinate, decide what belongs there and output its color.
 module matrix_vga_display (
     input wire clock, reset,
+    input wire [2:0] matrix_size,
     input wire [63:0] matrix_a, matrix_b,
     input wire [5:0] input_cell_index,
     input wire [3:0] keyboard_value,
@@ -190,7 +226,9 @@ module matrix_vga_display (
                      TIMES = 16, BLANK = 17,
                      LETTER_T = 18, LETTER_P = 19, LETTER_U = 20,
                      LETTER_S = 21, LETTER_E = 22, LETTER_Q = 23;
-    localparam [6:0] TOP_GRID = 40, SEQUENTIAL_GRID = 84, GRID_HEIGHT = 32;
+    localparam [6:0] TOP_GRID = 40, SEQUENTIAL_GRID = 84;
+    wire [6:0] grid_height = {1'b0, matrix_size, 3'b000};
+    wire [7:0] result_width = {1'b0, matrix_size, 4'b0000};
     localparam [6:0] TOP_LABEL = 30, SEQUENTIAL_LABEL = 76;
 
     // The picture is 160 pixels wide and 120 high. Start at its top-left
@@ -210,18 +248,20 @@ module matrix_vga_display (
 
     // The input grids share the upper result's y range. Both result grids
     // start at x=88 and use 16-pixel-wide cells to fit three decimal digits.
-    wire in_top_grid = y >= TOP_GRID && y <= TOP_GRID + GRID_HEIGHT;
-    wire in_sequential_grid = y >= SEQUENTIAL_GRID && y <= SEQUENTIAL_GRID + GRID_HEIGHT;
+    wire in_top_grid = y >= TOP_GRID && y <= TOP_GRID + grid_height;
+    wire in_sequential_grid = y >= SEQUENTIAL_GRID && y <= SEQUENTIAL_GRID + grid_height;
     wire sequential_row = y >= SEQUENTIAL_LABEL;
     wire [6:0] label_top = sequential_row ? SEQUENTIAL_LABEL : TOP_LABEL;
     wire in_label = y >= label_top && y < label_top + 7'd5;
 
-    wire in_a = x >= 8 && x <= 40;
-    wire in_b = x >= 48 && x <= 80;
+    wire in_a = x >= 8 && x <= 8 + grid_height;
+    wire in_b = x >= 48 && x <= 48 + grid_height;
     wire [4:0] input_x = in_a ? x - 8'd8 : x - 8'd48;
     wire [4:0] input_y = y - TOP_GRID;
     wire [3:0] input_index = {input_y[4:3], input_x[4:3]};
-    wire [5:0] input_cell = {1'b0, in_b, input_index};
+    wire [5:0] cells_per_matrix = matrix_size * matrix_size;
+    wire [5:0] input_cell = (in_b ? cells_per_matrix : 6'd0) +
+                            input_y[4:3] * matrix_size + input_x[4:3];
     wire selected = input_cell == input_cell_index;
     wire show_input = (input_cell < input_cell_index) || (selected && input_valid);
     wire [63:0] input_matrix = in_a ? matrix_a : matrix_b;
@@ -234,12 +274,12 @@ module matrix_vga_display (
     wire [3:0] cell_index = {row, col};
 
     // The TPU waits row + col steps for the first product. The single MAC
-    // waits four steps for each earlier cell in row order.
+    // waits N steps for each earlier active cell in row order.
     wire [6:0] result_steps = sequential_row ? sequential_steps : {3'b000, steps};
-    wire [6:0] wait_steps = sequential_row ? {1'b0, cell_index, 2'b00} :
+    wire [6:0] wait_steps = sequential_row ? (row * matrix_size + col) * matrix_size :
                             {5'b0, row} + {5'b0, col};
     wire result_started = result_steps > wait_steps;
-    wire result_finished = result_steps >= wait_steps + 7'd4;
+    wire result_finished = result_steps >= wait_steps + {4'b0000, matrix_size};
     wire [2:0] result_ink = !result_started ? WHITE : (result_finished ? GREEN : YELLOW);
 
     // Use the same decimal digit logic for both result grids.
@@ -299,7 +339,7 @@ module matrix_vga_display (
                     glyph_y = input_y[2:0] - 3'd2;
                 end
             end
-        end else if ((in_top_grid || in_sequential_grid) && x >= 88 && x <= 152) begin
+        end else if ((in_top_grid || in_sequential_grid) && x >= 88 && x <= 88 + result_width) begin
             if (c_x[3:0] == 0 || c_y[2:0] == 0) begin
                 color = BLUE;
             end else if (c_y[2:0] >= 2) begin

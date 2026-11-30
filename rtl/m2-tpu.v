@@ -12,7 +12,7 @@ module tpu_m2 #(
 
     tpu_m2_core #(.CLOCK_DIVIDER(CLOCK_DIVIDER)) core (
         .CLOCK_50(CLOCK_50), .KEY(KEY), .LEDR(LEDR), .HEX0(HEX0), .HEX1(HEX1),
-        .matrix_a(MATRIX_A), .matrix_b(MATRIX_B), .inputs_ready(1'b1),
+        .matrix_a(MATRIX_A), .matrix_b(MATRIX_B), .matrix_size(3'd4), .inputs_ready(1'b1),
         .speed_mode(2'b01), .manual_step(1'b0),
         .continue_stepping(1'b0), .start(), .step_enable(),
         .steps(), .sums()
@@ -26,6 +26,7 @@ module tpu_m2_core #(
     input wire CLOCK_50,
     input wire [1:0] KEY,
     input wire [63:0] matrix_a, matrix_b,
+    input wire [2:0] matrix_size,
     input wire inputs_ready,
     input wire [1:0] speed_mode,
     input wire manual_step,
@@ -38,6 +39,9 @@ module tpu_m2_core #(
 );
     wire [15:0] a_left, b_top;
     wire overflow;
+    wire [3:0] total_cycles = (matrix_size == 3'd2) ? 4'd4 :
+                              (matrix_size == 3'd3) ? 4'd7 : 4'd10;
+    wire [3:0] feed_cycles = {matrix_size, 1'b0} - 4'd1;
 
     reg start_prev;
     reg running;
@@ -93,7 +97,7 @@ module tpu_m2_core #(
         else if (compute_enable) begin
             steps <= steps + 1'b1;
 
-            if (steps == 4'd9)
+            if (steps == total_cycles - 4'd1)
                 running <= 1'b0;
         end
     end
@@ -102,7 +106,7 @@ module tpu_m2_core #(
         .clock(CLOCK_50), .reset(reset), .start(start), .step_enable(compute_enable),
         .a_top(a_left[3:0]), .a_m1(a_left[7:4]), .a_m2(a_left[11:8]), .a_bottom(a_left[15:12]),
         .b_left(b_top[3:0]), .b_m1(b_top[7:4]), .b_m2(b_top[11:8]), .b_right(b_top[15:12]),
-        .matrix_a(matrix_a), .matrix_b(matrix_b)
+        .matrix_a(matrix_a), .matrix_b(matrix_b), .matrix_size(matrix_size)
     );
     systolic_array_4x4 array_inst (
         .clk(CLOCK_50), .reset(array_reset), .enable(compute_enable),
@@ -113,12 +117,13 @@ module tpu_m2_core #(
     );
 
     // led0 indicates completion, led9 indicates counter overflow
-    assign LEDR = {overflow, 7'b0, (steps >= 4'd7), (steps == 4'd10)};
+    assign LEDR = {overflow, 7'b0, (steps >= feed_cycles), (steps == total_cycles)};
 endmodule
 
 
 module matrix_4x4_feeder (
     input wire clock, reset, start, step_enable,
+    input wire [2:0] matrix_size,
     input wire [63:0] matrix_a, matrix_b,
     output wire [3:0] a_top, a_m1, a_m2, a_bottom,
     output wire [3:0] b_left, b_m1, b_m2, b_right
@@ -135,7 +140,7 @@ module matrix_4x4_feeder (
             feeding <= 1'b1;
         end else if (step_enable && feeding) begin
             cycle_count <= cycle_count + 1'b1;
-            if (cycle_count == 3'd6)
+            if (cycle_count == {matrix_size, 1'b0} - 4'd2)
                 feeding <= 1'b0;
         end
     end
@@ -148,10 +153,11 @@ module matrix_4x4_feeder (
     generate
         for (lane = 0; lane < 4; lane = lane + 1) begin : feed
             localparam [2:0] DELAY = lane;
-            // Lane n starts n steps later and feeds four operands.
+            // Lane i starts i steps later and feeds N operands; unused lanes stay zero.
             wire [2:0] offset = cycle_count - DELAY;
             wire [1:0] k = offset[1:0];
-            wire valid = feeding && cycle_count >= DELAY && offset < 3'd4;
+            wire valid = feeding && DELAY < matrix_size &&
+                         cycle_count >= DELAY && offset < matrix_size;
             assign a_left[4*lane +: 4] = valid ? matrix_a[16*lane + 4*k +: 4] : 4'd0;
             assign b_top[4*lane +: 4] = valid ? matrix_b[16*k + 4*lane +: 4] : 4'd0;
         end

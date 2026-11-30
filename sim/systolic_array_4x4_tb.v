@@ -14,6 +14,7 @@ module systolic_array_4x4_tb;
 
     cycle_counter counter (
         .clk(clk), .reset(reset), .start(start), .step_enable(step_enable),
+        .matrix_size(3'd4),
         .compute_enable(compute_enable), .done(done), .running(running),
         .cycles(cycles)
     );
