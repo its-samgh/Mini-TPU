@@ -163,17 +163,22 @@ endmodule
 
 module ps2_receiver(CLOCK_50, reset, PS2_CLK, PS2_DAT,
                     scan_code, scan_ready, frame_error);
+
     input CLOCK_50, reset, PS2_CLK, PS2_DAT;
     output reg [7:0] scan_code;
     output reg scan_ready, frame_error;
+
     reg [2:0] clk_sync;
     reg [1:0] data_sync;
     reg [3:0] bit_count;
     reg [7:0] data_buffer;
     reg parity_bit;
     reg [16:0] timeout_count;
+
+    // detect falling edge by comparing previous and current clock samples
     wire falling_edge = clk_sync[2] & ~clk_sync[1];
 
+    // synchronize keyboard clock and data with the board clock
     always @(posedge CLOCK_50) begin
         if (reset) begin
             clk_sync <= 3'b111;
@@ -184,6 +189,7 @@ module ps2_receiver(CLOCK_50, reset, PS2_CLK, PS2_DAT,
         end
     end
 
+    // receive and validate the 11-bit keyboard frame
     always @(posedge CLOCK_50) begin
         if (reset) begin
             bit_count <= 0;
@@ -194,26 +200,40 @@ module ps2_receiver(CLOCK_50, reset, PS2_CLK, PS2_DAT,
             frame_error <= 0;
             timeout_count <= 0;
         end else begin
+            // ensure status signals are single-cycle pulses
             scan_ready <= 0;
             frame_error <= 0;
+
+            // read one bit on each falling edge
             if (falling_edge) begin
                 timeout_count <= 0;
+
+                // check for start bit (0)
                 if (bit_count == 0) begin
                     if (!data_sync[1]) bit_count <= 1;
+
+                // store the eight data bits
                 end else if (bit_count <= 8) begin
                     data_buffer[bit_count - 1] <= data_sync[1];
                     bit_count <= bit_count + 1'b1;
+
+                // store the parity bit
                 end else if (bit_count == 9) begin
                     parity_bit <= data_sync[1];
                     bit_count <= 10;
+
+                // verify stop bit and odd parity before accepting scan code
                 end else if (bit_count == 10) begin
                     if (data_sync[1] && ((^data_buffer) ^ parity_bit)) begin
                         scan_code <= data_buffer;
                         scan_ready <= 1;
                     end else
                         frame_error <= 1;
+
                     bit_count <= 0;
                 end
+
+            // discard incomplete frames if no falling edge arrives for about 2 ms
             end else if (bit_count != 0) begin
                 if (timeout_count == 17'd100000) begin
                     bit_count <= 0;
