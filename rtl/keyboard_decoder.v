@@ -2,15 +2,19 @@
 
 // Enter A, then B, in row-major order. Keep both matrices stable once full.
 module matrix_keyboard_input (
+
+    // Inputs
     input wire clock, reset, PS2_CLK, PS2_DAT,
     input wire [2:0] matrix_size,
+    
+    // Outputs
     output reg [63:0] matrix_a, matrix_b,
     output reg [5:0] cell_index,
     output wire matrices_ready,
     output wire [3:0] value,
     output wire input_valid, input_error
 );
-    wire value_ready;
+    wire value_ready; // ready flag
     wire [5:0] cells_per_matrix = matrix_size * matrix_size;
     assign matrices_ready = (cell_index == 2 * cells_per_matrix);
     reg [1:0] entry_row, entry_col;
@@ -24,50 +28,62 @@ module matrix_keyboard_input (
     );
 
     always @(posedge clock) begin
-        if (reset) begin
+        if (reset) begin // Reset Conditions
             matrix_a <= 0;
             matrix_b <= 0;
             cell_index <= 0;
             entry_row <= 0;
             entry_col <= 0;
             entering_b <= 0;
-        end else if (value_ready && !matrices_ready) begin
-            if (!entering_b)
+        end else if (value_ready && !matrices_ready) begin // user pressed enter and matrix not full
+            if (!entering_b) // choose a or b for input
                 matrix_a[4*storage_index +: 4] <= value;
             else
                 matrix_b[4*storage_index +: 4] <= value;
             cell_index <= cell_index + 1'b1;
-            if ({1'b0, entry_col} == matrix_size - 3'd1) begin
-                entry_col <= 0;
-                if ({1'b0, entry_row} == matrix_size - 3'd1) begin
+            if ({1'b0, entry_col} == matrix_size - 3'd1) begin // end of row?
+                entry_col <= 0; // reset col idx to 0
+                if ({1'b0, entry_row} == matrix_size - 3'd1) begin // last row of matrix a?
                     entry_row <= 0;
                     entering_b <= 1;
-                end else
+                end else // end of row but not last?
                     entry_row <= entry_row + 1'b1;
-            end else
-                entry_col <= entry_col + 1'b1;
+            end else // not end of col?
+                entry_col <= entry_col + 1'b1; 
         end
     end
 endmodule
 
 module keyboard_decoder(CLOCK_50, reset, PS2_CLK, PS2_DAT,
                         value, value_ready, input_valid, input_error);
-    input CLOCK_50, reset, PS2_CLK, PS2_DAT;
-    output reg [3:0] value;
-    output reg value_ready, input_valid, input_error;
-    wire [7:0] scan_code;
-    wire scan_ready, frame_error;
-    reg release_code, extended_code;
-    reg [11:0] key_held;
-    reg [3:0] digit;
-    reg is_digit;
 
+    input CLOCK_50, reset, PS2_CLK, PS2_DAT;
+
+    output reg [3:0] value; // stores temp
+    output reg value_ready; // flag checking for enter
+    output reg input_valid;
+    output reg input_error;
+
+    wire [7:0] scan_code; // keyboard key representation
+    wire scan_ready; 
+    wire frame_error;
+
+    reg release_code; // release seen
+    reg extended_code; 
+
+    reg [11:0] key_held; // Tracks held keys to prevent repeated inputs
+                        // Bits 0-9: digits, 10: Enter, 11: Backspace
+
+    reg [3:0] digit; // Numerical value decoded from the scan code
+    reg is_digit; // Indicates whether the scan code represents a digit
+
+    // Receives serial keyboard data and produces an 8-bit scan code
     ps2_receiver receiver(CLOCK_50, reset, PS2_CLK, PS2_DAT,
                           scan_code, scan_ready, frame_error);
 
     always @(*) begin
         is_digit = 1'b1;
-        case (scan_code)
+        case (scan_code) // Decoder
             8'h45: digit = 0;
             8'h16: digit = 1;
             8'h1E: digit = 2;
@@ -83,7 +99,7 @@ module keyboard_decoder(CLOCK_50, reset, PS2_CLK, PS2_DAT,
     end
 
     always @(posedge CLOCK_50) begin
-        if (reset) begin
+        if (reset) begin // reset conditions
             value <= 0;
             value_ready <= 0;
             input_valid <= 0;
@@ -93,46 +109,45 @@ module keyboard_decoder(CLOCK_50, reset, PS2_CLK, PS2_DAT,
             key_held <= 0;
         end else begin
             value_ready <= 0;
-            if (frame_error) begin
-                // Recover from a dropped byte in a multi-byte key sequence.
+            if (frame_error) begin // error handling
                 release_code <= 0;
                 extended_code <= 0;
                 key_held <= 0;
                 input_error <= 1;
             end else if (scan_ready) begin
                 if (scan_code == 8'hE0)
-                    extended_code <= 1;
-                else if (scan_code == 8'hF0)
+                    extended_code <= 1; // For non character inputs (i.e arrows)
+                else if (scan_code == 8'hF0) 
                     release_code <= 1;
                 else begin
                     if (!extended_code) begin
                         if (is_digit) begin
-                            if (release_code)
+                            if (release_code) // frees input tray for changes
                                 key_held[digit] <= 0;
-                            else if (!key_held[digit]) begin
+                            else if (!key_held[digit]) begin // enters num
                                 key_held[digit] <= 1;
                                 // A new digit replaces the pending digit.
                                 value <= digit;
                                 input_valid <= 1;
                                 input_error <= 0;
                             end
-                        end else if (scan_code == 8'h5A) begin
+                        end else if (scan_code == 8'h5A) begin // enter key
                             if (release_code)
-                                key_held[10] <= 0;
+                                key_held[10] <= 0; // reset it 
                             else if (!key_held[10]) begin
-                                key_held[10] <= 1;
-                                if (input_valid) begin
+                                key_held[10] <= 1; 
+                                if (input_valid) begin // submits inputted vaue
                                     value_ready <= 1;
                                     input_valid <= 0;
                                     input_error <= 0;
                                 end
                             end
-                        end else if (scan_code == 8'h66) begin
+                        end else if (scan_code == 8'h66) begin // backsapce
                             if (release_code)
                                 key_held[11] <= 0;
                             else if (!key_held[11]) begin
                                 key_held[11] <= 1;
-                                value <= 0;
+                                value <= 0; 
                                 input_valid <= 0;
                                 input_error <= 0;
                             end
