@@ -1,28 +1,109 @@
 # Mini-TPU
 
-Mini-TPU is an ECE241 project to build a Verilog matrix multiplier on the DE1-SoC FPGA board. The VGA demo compares a 4×4 systolic array of multiply-accumulate (MAC) units with a sequential single-MAC multiplier. SW3:SW2 selects 2×2, 3×3, or 4×4 multiplication; both methods use the same matrices entered on a PS/2 keyboard. SW1:SW0 selects the shared step speed or manual stepping, and the board's HEX displays show both step counts.
+### FPGA-Based Matrix Multiplication Accelerator
 
-[VGA comparison demo and code walkthrough](doc/vga.md)
+A configurable matrix multiplication accelerator implemented in Verilog on the DE1-SoC FPGA, inspired by the systolic architectures used in modern AI accelerators.
 
-## Week 9
+Developed to investigate how parallel hardware architectures can optimize matrix operations fundamental to AI model training and inference, Mini-TPU provides a direct, interactive comparison between sequential and parallel computation.
 
-[Single MAC design and simulation](docs/week-9.md)
+![Verilog](https://img.shields.io/badge/HDL-Verilog-blue)
+![FPGA](https://img.shields.io/badge/FPGA-DE1--SoC-red)
+![Quartus](https://img.shields.io/badge/Synthesis-Quartus_Prime-purple)
+![ModelSim](https://img.shields.io/badge/Simulation-ModelSim-green)
 
-## Milestone 1
+## Key Features
 
-Demo a 2×2 matrix multiplication on the FPGA and verify the result and timing in ModelSim.
+- **Parallel Computation:** 4×4 systolic array consisting of 16 interconnected multiply-accumulate (MAC) processing elements.
+- **Configurable Matrix Dimensions:** Supports 2×2, 3×3, and 4×4 matrix multiplication.
+- **Sequential Baseline:** Single-MAC architecture for direct computational performance comparison.
+- **Dynamic Matrix Entry:** PS/2 keyboard integration with input validation.
+- **Real-Time Visualization:** VGA interface displaying input matrices and computation results.
+- **Adjustable Computation Speed:** Configurable execution speed and manual clock stepping.
+- **Performance Tracking:** Independent computation cycle counters displayed on the FPGA's seven-segment displays.
 
-[2×2 systolic array simulation and feeder timing](docs/systolic-array-2x2.md)
+## System Architecture
 
-| Owner | Work |
-| --- | --- |
-| Sam | Build and simulate the 2×2 systolic array. |
-| Harish | Build the 2×2 input feeder and HEX readout. |
-| Both | Connect the modules and check the FPGA demo against a known matrix product. |
+The system is organized into modular RTL components responsible for input handling, computation, synchronization, and visualization.
 
-### Integration checklist
+```mermaid
+flowchart TD
+    A[PS/2 Keyboard] --> B[Keyboard Decoder]
+    B --> C[Matrix Storage]
+    C --> D[Matrix Feeder]
+    C --> E[Sequential MAC]
+    D --> F[4×4 Systolic Array]
+    F --> G[VGA Visualization]
+    E --> G
+    C --> G
+    F --> H[Cycle Counters]
+    E --> H
+    H --> I[HEX Displays]
+    J[Control Logic] --> D
+    J --> F
+    J --> E
+```
 
-- [ ] Agree on the port names, bit widths, and reset behavior.
-- [ ] Agree on which operands the feeder sends each clock cycle and when the array outputs are ready.
-- [ ] Verify all four output values and their timing in ModelSim.
-- [ ] Run the integrated demo on the FPGA and check the HEX readout.
+### Systolic Array
+
+The parallel architecture consists of 16 MAC processing elements arranged in a 4×4 grid. Matrix operands propagate horizontally and vertically through neighbouring processing elements, allowing multiple multiply-accumulate operations to execute simultaneously.
+
+### Matrix Feeder
+
+A staggered input schedule ensures that corresponding operands arrive at each processing element during the correct computation cycle. This synchronization enables continuous data propagation and accumulation throughout the array.
+
+### Sequential MAC
+
+A single-MAC implementation computes matrix products sequentially, providing a baseline against which the systolic architecture can be evaluated.
+
+## Parallel vs. Sequential Computation
+
+| Architecture | Systolic Array | Sequential MAC |
+| :--- | :--- | :--- |
+| Processing Elements | 16 | 1 |
+| Execution | Parallel | Sequential |
+| Data Flow | Between neighbouring PEs | Centralized |
+| Hardware Utilization | Higher | Lower |
+| Computational Latency | Lower for supported matrix sizes | Higher |
+| Matrix Dimensions | 2×2, 3×3, 4×4 | 2×2, 3×3, 4×4 |
+
+Both architectures process identical input matrices under a shared stepping configuration, enabling a direct comparison of computation cycle counts.
+
+## Hardware Controls
+
+| Input | Function |
+| :--- | :--- |
+| PS/2 Keyboard | Matrix entry |
+| KEY0 | System reset |
+| KEY1 | Start computation |
+| SW3–SW2 | Matrix dimension selection |
+| SW1–SW0 | Execution speed / manual stepping |
+| HEX Displays | Computation cycle counts |
+| VGA Output | Matrix and result visualization |
+
+## Development & Verification
+
+- Modular hardware design using Verilog RTL.
+- Functional simulation and timing verification using ModelSim.
+- Hardware synthesis and compilation using Intel Quartus Prime.
+- Physical implementation and testing on the DE1-SoC FPGA.
+- Validation of matrix multiplication results across sequential and parallel architectures.
+
+## Technologies
+
+| Technology | Application |
+| :--- | :--- |
+| Verilog | RTL hardware design |
+| ModelSim | Simulation and debugging |
+| Quartus Prime | Synthesis and FPGA programming |
+| DE1-SoC | Physical hardware implementation |
+| PS/2 | Keyboard communication |
+| VGA | Real-time visualization |
+| Git & GitHub | Version control and collaboration |
+
+## Contributors
+
+- **Sam Ghasemzadeh**
+- **Harish Suhirthan**
+
+University of Toronto — Computer Engineering  
+ECE241: Digital Systems · Fall 2026
