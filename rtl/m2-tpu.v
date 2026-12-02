@@ -120,44 +120,48 @@ module tpu_m2_core #(
     assign LEDR = {overflow, 7'b0, (steps >= feed_cycles), (steps == total_cycles)};
 endmodule
 
-
+// Dynamic Feeder Code
 module matrix_4x4_feeder (
+    // Inputs
     input wire clock, reset, start, step_enable,
     input wire [2:0] matrix_size,
-    input wire [63:0] matrix_a, matrix_b,
+    input wire [63:0] matrix_a, matrix_b, // Matrix Storage
+
+    // Outputs
     output wire [3:0] a_top, a_m1, a_m2, a_bottom,
     output wire [3:0] b_left, b_m1, b_m2, b_right
 );
-    reg [2:0] cycle_count;
-    reg feeding;
+    reg [2:0] cycle_count; // Tracks cycles (0-7)
+    reg feeding; // Feed values or zeros
 
     always @(posedge clock) begin
-        if (reset) begin
+        if (reset) begin // Synchronous Reset stops feeding  and resets cycle count
             cycle_count <= 3'd0;
             feeding <= 1'b0;
-        end else if (start) begin
+        end else if (start) begin  // Initiates cycle count and start feeding
             cycle_count <= 3'd0;
             feeding <= 1'b1;
-        end else if (step_enable && feeding) begin
+        end else if (step_enable && feeding) begin // Increments cycle_count
             cycle_count <= cycle_count + 1'b1;
-            if (cycle_count == {matrix_size, 1'b0} - 4'd2)
+            if (cycle_count == {matrix_size, 1'b0} - 4'd2) // Checks when to stop feeding (2n - 2, show diagram)
                 feeding <= 1'b0;
         end
     end
 
-    wire [15:0] a_left, b_top;
-    assign {a_bottom, a_m2, a_m1, a_top} = a_left;
+    wire [15:0] a_left, b_top; // 16 bit wires for top and left
+    assign {a_bottom, a_m2, a_m1, a_top} = a_left; // 4-bit each
     assign {b_right, b_m2, b_m1, b_left} = b_top;
 
-    genvar lane;
+    genvar lane; // A var that can be copied per loop and change in each instance 
     generate
-        for (lane = 0; lane < 4; lane = lane + 1) begin : feed
-            localparam [2:0] DELAY = lane;
-            // Lane i starts i steps later and feeds N operands; unused lanes stay zero.
-            wire [2:0] offset = cycle_count - DELAY;
-            wire [1:0] k = offset[1:0];
-            wire valid = feeding && DELAY < matrix_size &&
-                         cycle_count >= DELAY && offset < matrix_size;
+        for (lane = 0; lane < 4; lane = lane + 1) begin : feed // builds 4 lanes
+            localparam [2:0] DELAY = lane; // Sets delay
+            wire [2:0] offset = cycle_count - DELAY; // Applies delay
+            wire [1:0] k = offset[1:0]; // Checks up to 4 then hits 0 again
+            wire valid = feeding &&                 // Is feeding active?
+                         DELAY < matrix_size &&     // Is this lane required for given size?
+                         cycle_count >= DELAY &&    // Has cycle offset reached 0? 
+                         offset < matrix_size;      // Does it have operands remaining to be fed?
             assign a_left[4*lane +: 4] = valid ? matrix_a[16*lane + 4*k +: 4] : 4'd0;
             assign b_top[4*lane +: 4] = valid ? matrix_b[16*k + 4*lane +: 4] : 4'd0;
         end
