@@ -92,3 +92,10 @@ A PS/2 keyboard and VGA monitor allow users to enter custom matrices and observe
 Bachelor of Applied Science in Computer Engineering  
 University of Toronto  
 ECE241 — Digital Systems | Fall 2026
+
+## License
+
+The [MIT License](LICENSE) covers Mini-TPU's original code and documentation.
+Bundled third-party materials, including the course-supplied VGA adapter and
+background, the DE1-SoC board templates, and the Altera-generated PLL, are
+subject to their respective terms.
